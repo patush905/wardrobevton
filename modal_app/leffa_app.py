@@ -362,7 +362,7 @@ class Leffa:
         as written by garment_mask.py. Needs `mask` too.
 
         extend: grow Leffa's upper-body mask this many torso lengths below the
-        hips (masks.extend_down). Default: LORA_EXTEND with a LoRA, else 0.
+        hips (masks.extend_down). Default: LORA_EXTEND with a mask-aug LoRA, else 0.
 
         fit: {"length", "width", "tuck", "crop"} - see masks.FIT_OPTIONS. Only
         upper-body try-ons with Leffa's own mask use it; a fit length replaces
@@ -448,7 +448,9 @@ class Leffa:
 
         auto = mask is None
         if garment == "upper_body" and extend is None:
-            extend = LORA_EXTEND if self.lora and model == "viton_hd" else 0.0
+            # Only the mask-aug adapters were tuned on grown masks; colour-aug and
+            # anything else expects the normal one.
+            extend = LORA_EXTEND if self.lora.startswith("mask-aug") and model == "viton_hd" else 0.0
         parse = None
         if auto:
             m, fit_applied, parse, keypoints = self._agnostic(src, model, garment, extend, fit, pose_single)
