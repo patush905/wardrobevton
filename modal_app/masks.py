@@ -243,19 +243,34 @@ def apply_fit(mask: np.ndarray, parse: np.ndarray, keypoints, fit: dict | None) 
 
 # DensePose part index (the I channel of predict_iuv): 3 right hand, 4 left hand.
 DP_HANDS = (3, 4)
+HAND_CLEAR = 11  # px (at 1024 tall) kept free between a protected hand and clothing
 
 
-def densepose_hands(part_index: np.ndarray, grow: float = 0.012) -> np.ndarray:
+def densepose_hands(part_index: np.ndarray, grow: float = 0.012, parse: np.ndarray | None = None) -> np.ndarray:
     """Hand pixels from DensePose, grown a little so the new sleeve stops short of them.
 
     DensePose finds hands wherever they are, unlike the arm-stroke rule in
     hands() above, which only keeps hands that stick out past the stroke.
     grow is a fraction of the image height.
+
+    parse: the parser's label map for the same frame (any resolution). With
+    it, whatever the parser calls top or dress, plus HAND_CLEAR px, is taken
+    back out. Growing a hand that rests on the hip or ends a long sleeve
+    otherwise keeps a rim of the old garment beside it, and the model
+    continues that fabric into the new one (a black top came out grey). The
+    price: something held against a long sleeve is no longer kept by this
+    alone - that is what the user's keep brush is for.
     """
     found = np.isin(part_index, DP_HANDS).astype(np.uint8)
     k = max(3, int(grow * part_index.shape[0]) | 1)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-    return cv2.dilate(found, kernel) > 0
+    grown = cv2.dilate(found, kernel) > 0
+    if parse is None:
+        return grown
+    h, w = part_index.shape
+    clothes = cv2.resize(np.isin(parse, (UPPER, DRESS)).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+    clear = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (HAND_CLEAR, HAND_CLEAR))
+    return grown & ~(cv2.dilate(clothes, clear) > 0)
 
 
 def protect(mask: np.ndarray, keep: np.ndarray) -> np.ndarray:
@@ -265,20 +280,36 @@ def protect(mask: np.ndarray, keep: np.ndarray) -> np.ndarray:
     return cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, kernel) > 0
 
 
-def paste_back(generated: np.ndarray, original: np.ndarray, keep: np.ndarray, feather: int = 7) -> np.ndarray:
+def keep_alpha(keep: np.ndarray, feather: int = 7, inward: bool = True) -> np.ndarray:
+    """How much of the original to show per pixel (float32, 0-1) when pasting keep back.
+
+    inward: the soft edge lies inside keep - 0 at its border, 1 a few pixels
+    in, 0 everywhere outside - so nothing that was not asked for comes back.
+    Otherwise keep is fully original and the fade runs `feather` px outward,
+    which next to a hand brings back a rim of the old sleeve.
+    """
+    k = feather | 1
+    if inward:
+        blur = cv2.GaussianBlur(keep.astype(np.float32), (2 * k + 1, 2 * k + 1), 0)
+        return np.clip((blur - 0.5) * 2, 0, 1) * keep
+    alpha = cv2.dilate(keep.astype(np.uint8) * 255, np.ones((k, k), np.uint8))
+    alpha = cv2.GaussianBlur(alpha, (2 * k + 1, 2 * k + 1), 0).astype(np.float32) / 255
+    return np.maximum(alpha, keep.astype(np.float32))
+
+
+def paste_back(
+    generated: np.ndarray, original: np.ndarray, keep: np.ndarray, feather: int = 7, inward: bool = True
+) -> np.ndarray:
     """Put the original pixels back over keep, with a soft edge.
 
     The model reconstructs unmasked areas through its latent space, which
     blurs small detail - text on a phone screen, fingers. Pasting back makes
-    kept regions pixel-exact. The feather grows outward from keep, so keep
-    itself is fully original.
+    kept regions pixel-exact, apart from the soft edge: see keep_alpha for
+    which side of keep's border it falls on.
     """
     if not keep.any():
         return generated
-    k = feather | 1
-    alpha = cv2.dilate(keep.astype(np.uint8) * 255, np.ones((k, k), np.uint8))
-    alpha = cv2.GaussianBlur(alpha, (2 * k + 1, 2 * k + 1), 0).astype(np.float32) / 255
-    alpha = np.maximum(alpha, keep.astype(np.float32))[..., None]
+    alpha = keep_alpha(keep, feather, inward)[..., None]
     return (original * alpha + generated * (1 - alpha)).round().astype(np.uint8)
 
 
@@ -359,7 +390,12 @@ def crop_box(
 
 
 def paste_crop(
-    base: np.ndarray, generated: np.ndarray, mask: np.ndarray, kept: np.ndarray, box: tuple[int, int, int, int]
+    base: np.ndarray,
+    generated: np.ndarray,
+    mask: np.ndarray,
+    kept: np.ndarray,
+    box: tuple[int, int, int, int],
+    inward: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Put a try-on made on a crop back into the full frame.
 
@@ -368,7 +404,9 @@ def paste_crop(
     where the crop sits in base. Only the repainted area and a feathered margin
     around it change; everything else in base, kept regions included, stays
     pixel-exact. Where the mask runs into the crop's edge inside the photo the
-    blend fades out, so the box never shows as a seam.
+    blend fades out, so the box never shows as a seam. inward: kept regions
+    were pasted into `generated` with paste_back(inward=True), so follow the
+    same soft edge here instead of a hard cut at their border.
     Returns (image, mask in the full frame).
     """
     x0, y0, x1, y1 = box
@@ -377,7 +415,10 @@ def paste_crop(
     f = max(5, int(0.012 * ch) | 1)
     alpha = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((f, f), np.uint8))
     alpha = cv2.GaussianBlur(alpha, (2 * f + 1, 2 * f + 1), 0).astype(np.float32) / 255
-    alpha[kept] = 0
+    if inward:
+        alpha *= 1 - keep_alpha(kept)
+    else:
+        alpha[kept] = 0
     ramp = np.ones((ch, cw), np.float32)
     r = 3 * f
     edge = np.clip(np.arange(r, dtype=np.float32) / r, 0, 1)

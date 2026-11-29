@@ -236,13 +236,14 @@ class Leffa:
             net.half().to(self.inference["viton_hd"].device)
 
     @modal.method()
-    def preprocess(self, person: bytes) -> dict:
+    def preprocess(self, person: bytes, densepose_main: bool = True, pose_single: bool = True) -> dict:
         """What Leffa's mask is built from, for inspecting or prototyping masks locally.
 
         Returns {"parse": png bytes, "keypoints": [[x, y] * 18], "densepose": png
         bytes}. parse and keypoints are at 384x512
         (half of the working resolution). parse is a label map with the indices
         in leffa_utils.utils.label_map; keypoints are OpenPose's, [0, 0] if missed.
+        densepose_main / pose_single: as in generate().
         """
         import io
 
@@ -253,7 +254,8 @@ class Leffa:
         src = resize_and_center(Image.open(io.BytesIO(person)), W, H)
         small = src.resize((W // 2, H // 2))
         parse, _ = self.parsing(small)
-        keypoints = self.openpose(small)["pose_keypoints_2d"]
+        keypoints = self._pose(small, pose_single)[0]["pose_keypoints_2d"]
+        seg = self._densepose(np.array(src), densepose_main, seg=True)[0]
 
         def png(array):
             buf = io.BytesIO()
@@ -264,7 +266,7 @@ class Leffa:
             "parse": png(np.array(parse, dtype=np.uint8)),
             "keypoints": [[float(x), float(y)] for x, y in keypoints],
             # The DensePose image the VITON-HD model is conditioned on (768x1024).
-            "densepose": png(np.ascontiguousarray(self.densepose.predict_seg(np.array(src))[:, :, ::-1])),
+            "densepose": png(np.ascontiguousarray(seg[:, :, ::-1])),
         }
 
     @modal.method()
@@ -279,7 +281,8 @@ class Leffa:
         In:  {"person": b64, "garment": b64, "category": "upper_body",
               "fit": {"length": "longer", ...}, "seed": 1, "steps": 30,
               "keep": b64 png (optional, white = leave untouched),
-              "protect_hands": true, "person_crop": true, "colour_fix": true}
+              "protect_hands": true, "person_crop": true, "colour_fix": true,
+              "densepose_main": true, "pose_single": true, "hands_clean": true}
         Out: {"image": b64 png, "mask": b64 png, "seed", "model", "applied",
               "duration_ms"}
         """
@@ -315,6 +318,9 @@ class Leffa:
                 protect_hands=bool(body.get("protect_hands", True)),
                 person_crop=bool(body.get("person_crop", True)),
                 colour_fix=bool(body.get("colour_fix", True)),
+                densepose_main=bool(body.get("densepose_main", True)),
+                pose_single=bool(body.get("pose_single", True)),
+                hands_clean=bool(body.get("hands_clean", True)),
             )
         except ValueError as e:  # bad category or fit option
             raise HTTPException(422, str(e))
@@ -345,6 +351,9 @@ class Leffa:
         protect_hands: bool = True,
         person_crop: bool = True,
         colour_fix: bool = True,
+        densepose_main: bool = True,
+        pose_single: bool = True,
+        hands_clean: bool = True,
     ) -> dict:
         """Returns {"image": png bytes, "mask": png bytes of the mask used,
         "applied": the fit options that changed the mask, "seed", "model"}.
@@ -374,6 +383,28 @@ class Leffa:
         the garment photo's (preprocessing.match_colour). Prints and
         multi-colour garments are left alone. Reported as applied["colour"] =
         "dE 9" (the size of the shift).
+
+        Three fixes for what the model is given (docs/diagnostics.md), each on
+        by default and switchable so one can be turned off on its own:
+
+        densepose_main: with several people in the photo, condition the model
+        on the one covering the most pixels and take the hands from that same
+        person (_densepose). Off = upstream Leffa, whose conditioning image
+        ends up showing only the least confident detection. Reported as
+        applied["body"] = "1 of 3 people" when there was a choice.
+
+        pose_single: take all 18 OpenPose keypoints from one body, the one
+        spanning the largest box (_pose). Off = upstream's wrapper, which
+        mixes several people's joints, so arm strokes cross the photo.
+        Reported as applied["pose"] = "1 of 2 bodies" when there was a choice.
+
+        hands_clean: keep clothing out of the protected hands
+        (masks.densepose_hands with the parse; needs Leffa's own mask) and
+        paste kept regions back with the soft edge inside them
+        (masks.keep_alpha), so no rim of the old garment survives beside a
+        hand. Something held against a long sleeve is then no longer kept
+        automatically: paint it with `keep`. Reported as
+        applied["hands_clean"] = "31% trimmed" when clothing was cut away.
         """
         import io
 
@@ -418,8 +449,9 @@ class Leffa:
         auto = mask is None
         if garment == "upper_body" and extend is None:
             extend = LORA_EXTEND if self.lora and model == "viton_hd" else 0.0
+        parse = None
         if auto:
-            m, fit_applied, parse, keypoints = self._agnostic(src, model, garment, extend, fit)
+            m, fit_applied, parse, keypoints = self._agnostic(src, model, garment, extend, fit, pose_single)
         else:
             # Same fit as the person photo so it lines up. resize_and_center pads
             # with white (= "repaint"), so invert around it to pad with black.
@@ -436,7 +468,9 @@ class Leffa:
             if k.any():
                 applied["keep"] = f"{k.mean():.1%} of photo"
 
-        run = lambda *a: self._paint(*a, ref, model, protect_hands, steps, scale, seed, target)  # noqa: E731
+        run = lambda *a: self._paint(  # noqa: E731
+            *a, ref, model, protect_hands, steps, scale, seed, target, densepose_main, hands_clean
+        )
 
         # Person small in the frame: run on a 3:4 crop around them, paste back.
         # Any trouble on the crop (no pose found in it, no mask) falls back to
@@ -449,19 +483,20 @@ class Leffa:
                     (x0, y0, x1, y1), zoom = found
                     box = (2 * x0, 2 * y0, 2 * x1, 2 * y1)
                     src_c = fit_crop(person_img.convert("RGB"), box, (W, H), 255)
-                    m_c, fit_c, _, _ = self._agnostic(src_c, model, garment, extend, fit)
+                    m_c, fit_c, parse_c, _ = self._agnostic(src_c, model, garment, extend, fit, pose_single)
                     k_c = None
                     if k is not None and k.any():
                         k_c = np.array(fit_crop(keep_img.resize(person_img.size), box, (W, H), 0)) > 127
                     if (np.array(m_c) > 127).mean() < 0.02:
                         raise ValueError("no mask on the crop")
-                    out_c, m_c, kept_c, done = run(src_c, m_c, k_c)
+                    out_c, m_c, kept_c, done = run(src_c, m_c, k_c, parse_c)
                     image, full = masks.paste_crop(
                         np.array(src.convert("RGB")),
                         np.array(out_c.convert("RGB").resize((W, H))),
                         np.array(m_c.convert("L")) > 127,
                         kept_c,
                         box,
+                        inward=hands_clean,
                     )
                     applied.update(fit_c)
                     applied.update(done)
@@ -477,29 +512,110 @@ class Leffa:
                 print(f"person crop failed, using the whole frame: {e!r}", flush=True)
 
         applied.update(fit_applied)
-        out, m, _, done = run(src, m, k)
+        out, m, _, done = run(src, m, k, parse)
         applied.update(done)
         return {"image": png(out), "mask": png(m), "applied": applied, "seed": seed, "model": model}
 
-    def _agnostic(self, src, model: str, garment: str, extend: float | None, fit: dict):
+    def _densepose(self, array, main: bool = True, seg: bool = False, parts: bool = False):
+        """DensePose for one frame (H x W x 3 array): (seg, parts, people found).
+
+        seg: the fine-segmentation drawing the VITON-HD model is conditioned
+        on, as upstream's predict_seg returns it. parts: the part index, H x W
+        uint8 (0 = no body, masks.DP_HANDS = hands) - the I channel of
+        upstream's predict_iuv, which is all of it this service uses. Each is
+        None unless asked for.
+
+        main: both come from one detection, the one covering the most body
+        pixels, found in a single detector pass. Upstream draws every
+        detection onto a canvas it wipes before each one, so its seg shows
+        only the last - the least confident: a bystander, a face on a poster
+        - while its iuv is the first. With nobody found, both are blank.
+        (People found is 0 when not main.)
+        """
+        import numpy as np
+
+        if not main:
+            return (
+                self.densepose.predict_seg(array) if seg else None,
+                self.densepose.predict_iuv(array)[:, :, 0] if parts else None,
+                0,
+            )
+        results, boxes = self.densepose.predict(array)
+        n = len(results) if results is not None else 0
+        seg_img = np.zeros(array.shape, dtype=array.dtype) if seg else None
+        part_index = np.zeros(array.shape[:2], dtype=array.dtype) if parts else None
+        if n == 0:
+            return seg_img, part_index, 0
+        i = int(np.argmax([int((r.labels > 0).sum()) for r in results]))
+        if seg:
+            self.densepose.visualizer.visualize(seg_img, ([results[i]], boxes[i : i + 1]))
+        if parts:
+            x, y, w, h = (int(v) for v in boxes[i].cpu().numpy().tolist())
+            part_index[y : y + h, x : x + w] = results[i].labels.cpu().numpy()
+        return seg_img, part_index, n
+
+    def _pose(self, small, single: bool = True):
+        """OpenPose on a 384x512 image: ({"pose_keypoints_2d": 18 [x, y]}, bodies found).
+
+        Keypoints in pixels of that image, [0, 0] where missed, the format
+        Leffa's mask code and masks.py read. Raises NoPersonFound.
+
+        single: all 18 points come from one body, the one whose points span
+        the largest box. Upstream's wrapper takes the first body's row but
+        then indexes the flat list of every person's peaks with a loop that is
+        only right for one person; with two or more, shoulder, elbow and wrist
+        come from different people. (Bodies found is 0 when not single.)
+        """
+        import numpy as np
+        import torch
+
+        from modal_app.preprocessing import NoPersonFound
+
+        if not single:
+            try:
+                return self.openpose(small), 0
+            except IndexError:  # Leffa's wrapper indexes the first body without checking
+                raise NoPersonFound() from None
+        from preprocess.openpose.annotator.util import HWC3, resize_image
+
+        with torch.no_grad():
+            img = resize_image(HWC3(np.asarray(small)), W // 2)
+            pose, _ = self.openpose.preprocessor(img, hand_and_face=False)
+        candidate, subset = pose["bodies"]["candidate"], pose["bodies"]["subset"]
+        if len(subset) == 0:
+            raise NoPersonFound()
+        w, h = W // 2, H // 2  # candidate is normalised to the image
+
+        def points(row):
+            return [
+                [float(candidate[int(i)][0]) * w, float(candidate[int(i)][1]) * h] if i >= 0 else [0.0, 0.0]
+                for i in row[:18]
+            ]
+
+        def extent(pts):
+            p = np.array([q for q in pts if q[0] > 1 or q[1] > 1])
+            return float(np.prod(p.max(0) - p.min(0))) if len(p) > 1 else 0.0
+
+        bodies = [points(row) for row in subset]
+        best = bodies[int(np.argmax([extent(b) for b in bodies]))]
+        return {"pose_keypoints_2d": best}, len(bodies)
+
+    def _agnostic(self, src, model: str, garment: str, extend: float | None, fit: dict, pose_single: bool = True):
         """Leffa's own agnostic mask for src (W x H), with our corrections.
 
-        Returns (mask image W x H, fit options applied, parse, keypoints); the
-        last two at half resolution, like upstream. Raises NoPersonFound.
+        Returns (mask image W x H, what changed the mask - fit options, a
+        choice between bodies -, parse, keypoints); the last two at half
+        resolution, like upstream. Raises NoPersonFound.
         """
         import numpy as np
         from leffa_utils.utils import get_agnostic_mask_dc, get_agnostic_mask_hd
         from PIL import Image
 
         from modal_app import masks
-        from modal_app.preprocessing import NoPersonFound
 
         small = src.resize((W // 2, H // 2))
         parse, _ = self.parsing(small)
-        try:
-            keypoints = self.openpose(small)
-        except IndexError:  # Leffa's wrapper indexes the first body without checking
-            raise NoPersonFound() from None
+        keypoints, bodies = self._pose(small, pose_single)
         agnostic = get_agnostic_mask_hd if model == "viton_hd" else get_agnostic_mask_dc
         m = agnostic(parse, keypoints, garment)
         fit_applied = {}
@@ -507,15 +623,34 @@ class Leffa:
             fixed = masks.upper_body(np.array(m) > 127, np.array(parse), keypoints["pose_keypoints_2d"], extend or 0.0)
             fixed, fit_applied = masks.apply_fit(fixed, np.array(parse), keypoints["pose_keypoints_2d"], fit)
             m = Image.fromarray(fixed.astype(np.uint8) * 255)
+        if bodies > 1:
+            fit_applied = {**fit_applied, "pose": f"1 of {bodies} bodies"}
         return m.resize((W, H)), fit_applied, parse, keypoints
 
-    def _paint(self, src, m, keep, ref, model: str, protect_hands: bool, steps: int, scale: float, seed: int, target):
+    def _paint(
+        self,
+        src,
+        m,
+        keep,
+        parse,
+        ref,
+        model: str,
+        protect_hands: bool,
+        steps: int,
+        scale: float,
+        seed: int,
+        target,
+        densepose_main: bool = True,
+        hands_clean: bool = True,
+    ):
         """The try-on itself, on one W x H frame (the whole photo or a crop).
 
         src: person image; m: repaint mask image; keep: H x W bool the user
-        wants untouched, or None; ref: the garment, fitted; target: the
-        garment's colour (preprocessing.garment_colour) to correct toward, or
-        None. Returns (result image, mask image as used, kept regions, applied).
+        wants untouched, or None; parse: the parser's label map for src, or
+        None (a mask passed in: the parser did not run); ref: the garment,
+        fitted; target: the garment's colour (preprocessing.garment_colour) to
+        correct toward, or None. densepose_main, hands_clean: see generate().
+        Returns (result image, mask image as used, kept regions, applied).
         """
         import numpy as np
         import torch
@@ -529,13 +664,23 @@ class Leffa:
         src_array = np.array(src)
 
         # Regions to leave alone: hands (DensePose) and whatever the user painted.
-        iuv = self.densepose.predict_iuv(src_array) if protect_hands or model != "viton_hd" else None
+        # One DensePose pass gives the hands and the conditioning image.
+        seg, parts, people = self._densepose(
+            src_array, densepose_main, seg=model == "viton_hd", parts=protect_hands or model != "viton_hd"
+        )
+        if people > 1:
+            applied["body"] = f"1 of {people} people"
         kept = np.zeros((H, W), bool)
         if protect_hands:
-            hands = masks.densepose_hands(iuv[:, :, 0])
-            if (hands & (np.array(m.convert("L")) > 127)).any():
+            painted = np.array(m.convert("L")) > 127
+            grown = masks.densepose_hands(parts)
+            hands = masks.densepose_hands(parts, parse=np.array(parse)) if hands_clean and parse is not None else grown
+            if (hands & painted).any():
                 kept |= hands
                 applied["protect"] = "hands"
+            cut = int((grown & ~hands & painted).sum())
+            if cut:
+                applied["hands_clean"] = f"{cut / max(1, int((grown & painted).sum())):.0%} trimmed"
         if keep is not None and keep.any():
             kept |= keep
         if kept.any():
@@ -543,9 +688,9 @@ class Leffa:
 
         # DensePose conditioning; the two checkpoints were trained on different encodings.
         if model == "viton_hd":
-            dp = self.densepose.predict_seg(src_array)[:, :, ::-1]
+            dp = seg[:, :, ::-1]
         else:
-            dp = np.concatenate([iuv[:, :, 0:1]] * 3, axis=-1)
+            dp = np.stack([parts] * 3, axis=-1)
 
         data = LeffaTransform()(
             {"src_image": [src], "ref_image": [ref], "mask": [m], "densepose": [Image.fromarray(dp)]}
@@ -569,7 +714,7 @@ class Leffa:
                 applied["colour"] = shifted
         if kept.any():
             gen = np.array(out.convert("RGB").resize((W, H)))
-            out = Image.fromarray(masks.paste_back(gen, np.array(src.convert("RGB")), kept))
+            out = Image.fromarray(masks.paste_back(gen, np.array(src.convert("RGB")), kept, inward=hands_clean))
         return out, m, kept, applied
 
 
@@ -589,6 +734,9 @@ def main(
     protect_hands: bool = True,
     person_crop: bool = True,
     colour_fix: bool = True,
+    densepose_main: bool = True,
+    pose_single: bool = True,
+    hands_clean: bool = True,
     out: str = "result_leffa.png",
 ):
     import json
@@ -608,6 +756,9 @@ def main(
         protect_hands=protect_hands,
         person_crop=person_crop,
         colour_fix=colour_fix,
+        densepose_main=densepose_main,
+        pose_single=pose_single,
+        hands_clean=hands_clean,
     )
     open(out, "wb").write(res["image"])
     open(out.replace(".png", "_mask.png"), "wb").write(res["mask"])
