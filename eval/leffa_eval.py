@@ -143,9 +143,10 @@ def main(argv: list[str] | None = None) -> int:
                              "FIT_OPTIONS). Unpaired only: the paired test has no fit to choose")
     parser.add_argument("--only", default="", help="comma-separated pair numbers to run, e.g. 1,12,33")
     parser.add_argument("--set", default="", dest="switches",
-                        help="generate() switches, e.g. person_crop=off,colour_fix=off")
+                        help="generate() switches, e.g. person_crop=off,colour_mode=single")
     args = parser.parse_args(argv)
-    switches = {k: v.lower() in ("on", "true", "1", "yes")
+    # On/off switches, and colour_mode=palette|single|off by name.
+    switches = {k: v if k == "colour_mode" else v.lower() in ("on", "true", "1", "yes")
                 for k, v in (kv.split("=") for kv in args.switches.split(",") if kv)}
     global OUT
     OUT = RESULTS / args.name

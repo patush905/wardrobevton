@@ -21,6 +21,7 @@ import numpy as np
 # Leffa parse labels (leffa_utils.utils.label_map).
 HAT, HAIR, SUNGLASSES, UPPER, SKIRT, PANTS, DRESS, HEAD = 1, 2, 3, 4, 5, 6, 7, 11
 LEFT_ARM, RIGHT_ARM = 14, 15
+BELT, SCARF = 8, 17
 
 # OpenPose (COCO-18) indices: (shoulder, elbow, wrist) per arm, and the hips.
 ARMS = ((2, 3, 4), (5, 6, 7))
@@ -271,6 +272,17 @@ def densepose_hands(part_index: np.ndarray, grow: float = 0.012, parse: np.ndarr
     clothes = cv2.resize(np.isin(parse, (UPPER, DRESS)).astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
     clear = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (HAND_CLEAR, HAND_CLEAR))
     return grown & ~(cv2.dilate(clothes, clear) > 0)
+
+
+def clothing(parse: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Where the parser sees clothing, at size (W, H): H x W bool.
+
+    Every garment label, not only the one being tried on - the parser calls a
+    long top a dress or its hem a skirt, and a seam through the new garment is
+    worse than including the trousers. Skin, hair, bags and background are out.
+    """
+    cloth = np.isin(parse, (UPPER, SKIRT, PANTS, DRESS, BELT, SCARF)).astype(np.uint8)
+    return cv2.resize(cloth, size, interpolation=cv2.INTER_LINEAR) > 0
 
 
 def protect(mask: np.ndarray, keep: np.ndarray) -> np.ndarray:

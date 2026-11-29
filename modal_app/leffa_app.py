@@ -174,6 +174,14 @@ GOOD_SEED = 1
 # train_lora.py. Inside the range it was trained on.
 LORA_EXTEND = 0.15
 
+# How the result's colours are corrected toward the garment photo's
+# (preprocessing.py): "palette" pairs the garment's colour groups with the
+# result's and moves each (prints, stripes, colour blocks included); "single"
+# is the older correction, one shift for a one-colour garment and nothing for
+# the rest; "off" leaves the model's colours.
+COLOUR_MODES = ("palette", "single", "off")
+COLOUR_MODE = "palette"
+
 with image.imports():
     from fastapi import HTTPException, Request
 
@@ -282,6 +290,7 @@ class Leffa:
               "fit": {"length": "longer", ...}, "seed": 1, "steps": 30,
               "keep": b64 png (optional, white = leave untouched),
               "protect_hands": true, "person_crop": true, "colour_fix": true,
+              "colour_mode": "palette" | "single" | "off",
               "densepose_main": true, "pose_single": true, "hands_clean": true}
         Out: {"image": b64 png, "mask": b64 png, "seed", "model", "applied",
               "duration_ms"}
@@ -318,6 +327,7 @@ class Leffa:
                 protect_hands=bool(body.get("protect_hands", True)),
                 person_crop=bool(body.get("person_crop", True)),
                 colour_fix=bool(body.get("colour_fix", True)),
+                colour_mode=str(body.get("colour_mode") or ""),
                 densepose_main=bool(body.get("densepose_main", True)),
                 pose_single=bool(body.get("pose_single", True)),
                 hands_clean=bool(body.get("hands_clean", True)),
@@ -354,6 +364,7 @@ class Leffa:
         densepose_main: bool = True,
         pose_single: bool = True,
         hands_clean: bool = True,
+        colour_mode: str = "",
     ) -> dict:
         """Returns {"image": png bytes, "mask": png bytes of the mask used,
         "applied": the fit options that changed the mask, "seed", "model"}.
@@ -379,10 +390,20 @@ class Leffa:
         returned keep the whole-photo framing either way. Only with Leffa's own
         mask. Reported as applied["person_crop"] = "1.8x" (the zoom).
 
-        colour_fix: shift a one-colour garment's colour in the result toward
-        the garment photo's (preprocessing.match_colour). Prints and
-        multi-colour garments are left alone. Reported as applied["colour"] =
-        "dE 9" (the size of the shift).
+        colour_mode: how the result's colours are corrected toward the garment
+        photo's; "" = COLOUR_MODE.
+          "palette"  the garment's colour groups are paired with the result's
+                     and each is shifted toward its partner, pixel by pixel
+                     (preprocessing.match_palette), on the pixels the human
+                     parser calls clothing in the result. Prints, stripes and
+                     colour blocks included. applied["colour"] =
+                     "palette 3 groups, dE 9" (pairs moved, mean shift).
+          "single"   one shift for a one-colour garment
+                     (preprocessing.match_colour); anything else is left
+                     alone. applied["colour"] = "dE 9".
+          "off"      the model's colours.
+        colour_fix: False is colour_mode="off", whatever colour_mode says (the
+        switch older callers send).
 
         Three fixes for what the model is given (docs/diagnostics.md), each on
         by default and switchable so one can be turned off on its own:
@@ -413,7 +434,7 @@ class Leffa:
         from PIL import Image, ImageOps
 
         from modal_app import masks
-        from modal_app.preprocessing import crop_garment, fit_crop, garment_colour
+        from modal_app.preprocessing import crop_garment, fit_crop, garment_colour, garment_palette
 
         def png(img):
             buf = io.BytesIO()
@@ -429,6 +450,9 @@ class Leffa:
         if pose is not None and mask is None:
             raise ValueError("pose needs a mask: pass our garment mask with it")
         fit = masks.check_fit(fit)
+        colour_mode = (colour_mode or COLOUR_MODE) if colour_fix else "off"
+        if colour_mode not in COLOUR_MODES:
+            raise ValueError(f"unknown colour_mode: {colour_mode} (one of {', '.join(COLOUR_MODES)})")
         applied = {}
 
         # Fit into 768x1024 without cropping: scale down, pad with white.
@@ -439,9 +463,10 @@ class Leffa:
             applied["garment"] = "cropped"
         ref = resize_and_center(cloth_img, W, H)
         target = None
-        if colour_fix:
+        if colour_mode != "off":
             try:
-                target = garment_colour(cloth_img)
+                measured = (garment_palette if colour_mode == "palette" else garment_colour)(cloth_img)
+                target = (colour_mode, measured) if measured is not None else None
             except Exception as e:  # a cosmetic step: never lose the try-on to it
                 print(f"garment colour not measured: {e!r}", flush=True)
         keep_img = ImageOps.exif_transpose(Image.open(io.BytesIO(keep))).convert("L") if keep is not None else None
@@ -650,8 +675,9 @@ class Leffa:
         src: person image; m: repaint mask image; keep: H x W bool the user
         wants untouched, or None; parse: the parser's label map for src, or
         None (a mask passed in: the parser did not run); ref: the garment,
-        fitted; target: the garment's colour (preprocessing.garment_colour) to
-        correct toward, or None. densepose_main, hands_clean: see generate().
+        fitted; target: (colour mode, the garment's colours as measured for it
+        - preprocessing.garment_palette or garment_colour) to correct toward,
+        or None. densepose_main, hands_clean: see generate().
         Returns (result image, mask image as used, kept regions, applied).
         """
         import numpy as np
@@ -660,7 +686,7 @@ class Leffa:
         from PIL import Image
 
         from modal_app import masks
-        from modal_app.preprocessing import match_colour
+        from modal_app.preprocessing import match_colour, match_palette
 
         applied = {}
         src_array = np.array(src)
@@ -706,9 +732,16 @@ class Leffa:
         if target is not None:
             shifted = None
             try:
-                gen, shifted = match_colour(
-                    np.array(out.convert("RGB").resize((W, H))), np.array(m.convert("L")) > 127, target
-                )
+                mode, wanted = target
+                result = out.convert("RGB").resize((W, H))
+                painted = np.array(m.convert("L")) > 127
+                if mode == "palette":
+                    # Skin can be the colour of the garment; the parser tells them apart.
+                    worn, _ = self.parsing(result.resize((W // 2, H // 2)))
+                    cloth = masks.clothing(np.array(worn), (W, H))
+                    gen, shifted = match_palette(np.array(result), painted, wanted, cloth)
+                else:
+                    gen, shifted = match_colour(np.array(result), painted, wanted)
             except Exception as e:  # a cosmetic step: never lose the try-on to it
                 print(f"colour correction failed, skipped: {e!r}", flush=True)
             if shifted:
@@ -736,6 +769,7 @@ def main(
     protect_hands: bool = True,
     person_crop: bool = True,
     colour_fix: bool = True,
+    colour_mode: str = "",
     densepose_main: bool = True,
     pose_single: bool = True,
     hands_clean: bool = True,
@@ -758,6 +792,7 @@ def main(
         protect_hands=protect_hands,
         person_crop=person_crop,
         colour_fix=colour_fix,
+        colour_mode=colour_mode,
         densepose_main=densepose_main,
         pose_single=pose_single,
         hands_clean=hands_clean,
