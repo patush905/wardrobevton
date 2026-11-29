@@ -25,6 +25,7 @@
     </a>
 
     <p id="catalog-error" class="error" role="alert" hidden></p>
+    <div id="scene" class="scene" aria-label="Garments" aria-busy="true"><p class="scene-loading muted">Loading your wardrobe…</p></div>
     <div id="grid" class="grid tiles" role="tabpanel" aria-label="Garments" aria-busy="true">
       {% for _ in range(8) %}<div class="tile skeleton-tile" aria-hidden="true"><span class="tile-img skeleton"></span><span class="skeleton line"></span></div>{% endfor %}
     </div>

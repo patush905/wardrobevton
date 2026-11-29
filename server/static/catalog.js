@@ -15,6 +15,7 @@ import {
   $, h, api, boot, toast, timeAgo, expiryGuard, wirePicker, smallGarmentWarning, getConfig, modelLabel,
   CATEGORIES, CATEGORY_LABEL, isActive, pollTryon, failureSentence, WAIT_NOTE, tryonDetails, openLightbox,
 } from "/static/common.js";
+import { currentTheme, setTheme } from "/static/theme.js";
 
 const state = {
   garments: null,     // null until the first load
@@ -37,6 +38,35 @@ const guard = expiryGuard(() => refreshAll());
 for (const id of ["item-img", "result-img", "item-avatar"]) guard($(id));
 const sheet = window.matchMedia("(max-width: 959px)");
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+// --- Themes ------------------------------------------------------------------
+// Sleek is the tile grid below. Garden and Walk-in are separate modules that draw
+// the garments into #scene instead, through a small interface:
+//   render(root, ctx)  draw everything      mark(root, selectedId)  selection changed
+//   badge(root, g)     a try-on count moved  find(root, id)          the element to focus
+//   destroy()          the theme was switched off
+let themeMod = null;
+let themeFor = "sleek";
+let justAddedId = null; // handed to the theme once, for the pop-in of a new upload
+const sceneEl = $("scene");
+
+async function applyTheme() {
+  const name = currentTheme();
+  if (themeMod && themeMod.destroy) themeMod.destroy();
+  themeMod = null;
+  themeFor = name;
+  if (name !== "sleek") {
+    try {
+      const mod = await import(`/static/theme-${name}.js`);
+      if (themeFor === name) themeMod = mod;
+    } catch {
+      setTheme("sleek"); // the module wouldn't load: fall back to the grid
+      return;
+    }
+  }
+  if (state.garments) renderGrid();
+}
+window.addEventListener("themechange", applyTheme);
 
 const byId = (id) => (state.garments || []).find((g) => g.id === id) || null;
 const selected = () => byId(state.selectedId);
@@ -158,6 +188,17 @@ function renderGrid() {
     ? `${plural(all.length, "item", "items")} in your wardrobe. Pick one to try it on.`
     : "Your wardrobe starts here.";
 
+  if (themeFor !== "sleek") {
+    if (!themeMod) return;
+    sceneEl.setAttribute("aria-busy", "false");
+    const pop = justAddedId;
+    justAddedId = null;
+    themeMod.render(sceneEl, {
+      garments: all, tab: state.tab, setTab, selectedId: state.selectedId, justAddedId: pop,
+      onSelect: select, openAdd, guard, byId, countText, getSelectedId: () => state.selectedId,
+    });
+    return;
+  }
   if (!all.length) {
     grid.replaceChildren(h("div", { class: "empty" },
       h("h2", null, "Your wardrobe is empty"),
@@ -169,16 +210,25 @@ function renderGrid() {
 }
 
 function tileEl(id) {
+  if (themeFor !== "sleek") return themeMod && id ? themeMod.find(sceneEl, id) : null;
   return id ? $("grid").querySelector(`.tile[data-id="${CSS.escape(id)}"]`) : null;
 }
 
 function markSelected() {
+  if (themeFor !== "sleek") {
+    if (themeMod) themeMod.mark(sceneEl, state.selectedId);
+    return;
+  }
   for (const el of $("grid").querySelectorAll(".tile[data-id]")) {
     el.setAttribute("aria-pressed", String(el.dataset.id === state.selectedId));
   }
 }
 
 function updateBadge(g) {
+  if (themeFor !== "sleek") {
+    if (themeMod) themeMod.badge(sceneEl, g);
+    return;
+  }
   const el = tileEl(g.id);
   if (el) el.querySelector(".tile-sub").textContent = subText(g);
 }
@@ -841,6 +891,7 @@ $("add-form").addEventListener("submit", async (e) => {
     state.garments = [g, ...(state.garments || [])];
     if (state.tab !== "all" && state.tab !== g.category) state.tab = "all";
     addDialog.close();
+    justAddedId = g.id;
     renderTabs();
     renderGrid();
     select(g.id);
@@ -887,6 +938,7 @@ sheet.addEventListener("change", () => {
 
 async function init() {
   await boot();
+  await applyTheme();
   const wanted = new URLSearchParams(location.search).get("garment");
   await Promise.all([loadGarments(), loadAvatar(), loadModels()]);
   if (wanted && byId(wanted)) select(wanted);

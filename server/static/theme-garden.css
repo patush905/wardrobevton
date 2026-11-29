@@ -1,0 +1,180 @@
+/*
+  Theme "Garden": a hand-drawn English back garden. Only applies under
+  html[data-theme=garden]; sleek and the walk-in closet never load these rules
+  into play. The scene itself is drawn by theme-garden.js (inline SVG).
+*/
+
+/* --- Tokens: warm paper, pencil ink, a garden green accent ------------------- */
+html[data-theme=garden] {
+  --bg: #f4eedc;
+  --surface: #fbf7ea;
+  --well: #efe8d2;
+  --border: #d8cdb0;
+  --border-strong: #b3a584;
+  --text: #2e2a21;
+  --text-2: #675f4b;
+  --accent: #55752f;
+  --accent-hover: #435e24;
+  --scrim: rgba(46, 42, 33, .4);
+  --shadow-overlay: 3px 5px 0 rgba(46, 42, 33, .14), 0 14px 36px rgba(46, 42, 33, .16);
+  --hand: "Caveat", "Patrick Hand", "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive;
+  --sketch: 14px 5px 12px 6px / 6px 12px 5px 14px;
+  --pencil: #4a3d2c;
+}
+html[data-theme=garden] body {
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 .36  0 0 0 0 .3  0 0 0 0 .2  0 0 0 .1 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+html[data-theme=garden] .nav { background: var(--bg); border-bottom: 1.5px solid var(--pencil); border-radius: 0; }
+html[data-theme=garden] .brand { font-family: var(--hand); font-size: 26px; font-weight: 700; letter-spacing: 0; }
+html[data-theme=garden] .nav-links a { font-family: var(--hand); font-size: 19px; }
+html[data-theme=garden] .nav-links a[aria-current] { border-bottom-color: var(--accent); }
+html[data-theme=garden] h1 { font-family: var(--hand); font-size: 44px; font-weight: 700; letter-spacing: 0; line-height: 1; }
+html[data-theme=garden] .page-head p.muted { font-family: var(--hand); font-size: 19px; }
+html[data-theme=garden] .theme-switch { border-color: var(--pencil); border-radius: var(--sketch); }
+html[data-theme=garden] .theme-switch button { border-radius: 8px; }
+html[data-theme=garden] .theme-switch button[aria-pressed=true] { background: var(--accent); color: #fff; }
+html[data-theme=garden] .btn { border-color: var(--pencil); border-radius: var(--sketch); }
+html[data-theme=garden] .btn.primary { border-color: #34491c; }
+html[data-theme=garden] .btn.ghost { border-color: transparent; }
+html[data-theme=garden] .btn.danger-ghost { border-color: transparent; }
+
+/* Side panel and dialogs: a sheet of paper with a pencil outline */
+html[data-theme=garden] .panel,
+html[data-theme=garden] dialog.dialog { border: 1.5px solid var(--pencil); border-radius: var(--sketch); box-shadow: var(--shadow-overlay); }
+html[data-theme=garden] .panel-head h2,
+html[data-theme=garden] .dialog-head h2 { font-family: var(--hand); font-size: 26px; letter-spacing: 0; }
+html[data-theme=garden] input[type=text].name-input { font-family: var(--hand); font-size: 30px; line-height: 1; }
+html[data-theme=garden] .section-h { font-family: var(--hand); font-size: 22px; }
+html[data-theme=garden] .hero, html[data-theme=garden] .result-img, html[data-theme=garden] .thumb { border-radius: 6px 10px 6px 12px / 10px 6px 12px 6px; }
+@media (max-width: 959px) {
+  html[data-theme=garden] .panel { border-radius: 16px 8px 0 0 / 8px 14px 0 0; }
+}
+
+/* --- The garden scene --------------------------------------------------------- */
+.scene-loading { padding: var(--space-6) 0; }
+html[data-theme=garden] .g-defs { position: absolute; }
+.g-garden { position: relative; border: 1.5px solid var(--pencil); border-radius: 10px 4px 12px 5px / 5px 12px 4px 10px; overflow: hidden; background: #f1ecd6; }
+
+.g-row { --lineY: 34px; --slot: 188px; --cloth-w: 160px; --cloth-h: 205px; position: relative; height: 326px; }
+.g-back { position: absolute; inset: 0; background: linear-gradient(#d3e3e6 0%, #e5eee9 48%, #f1ecd6 100%); pointer-events: none; }
+.g-row:not(:first-of-type) .g-back { background: linear-gradient(#e6eee9 0%, #eef0dd 60%, #f1ecd6 100%); }
+.g-clouds { position: absolute; left: 0; top: 0; width: 100%; height: 100px; }
+.g-struct { position: absolute; left: 0; bottom: 0; width: 100%; height: 150px; opacity: .72; }
+.g-v1 .g-struct { height: 142px; opacity: .85; }
+.g-v2 .g-struct { height: 160px; }
+/* A strip of lawn at the foot of every line */
+.g-row::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 14px; pointer-events: none;
+                background: linear-gradient(#b9cc8f, #a7bd7d); border-top: 1.5px solid #5f7a3c; opacity: .9; }
+.g-row:last-of-type::after { display: none; }
+
+.g-scroller { position: relative; height: 100%; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: none; overscroll-behavior-x: contain; }
+.g-scroller::-webkit-scrollbar { display: none; }
+.g-track { display: flex; align-items: flex-start; width: max-content; min-width: 100%; height: 100%; padding-top: var(--lineY); }
+.g-post { flex: none; width: 64px; height: 320px; margin-top: -14px; z-index: 2; }
+.g-post-art { display: block; width: 64px; height: 320px; }
+.g-post-r .g-post-art { transform: scaleX(-1); }
+.g-filler { flex: 1 1 0; min-width: 36px; height: 30px; }
+.g-wire { display: block; width: 100%; height: 30px; pointer-events: none; }
+
+.g-slot { position: relative; flex: 0 0 var(--slot); width: var(--slot); scroll-snap-align: start; scroll-margin-left: 64px; }
+.g-slot > .g-wire { position: absolute; left: 0; top: 0; }
+.g-item { position: relative; display: block; width: 100%; padding: 0; margin: 0; border: 0; background: none; color: var(--text);
+          cursor: pointer; text-align: center; -webkit-tap-highlight-color: transparent; }
+.g-item:focus-visible { outline: none; }
+.g-sway { display: block; position: relative; transform-origin: 50% 8px; transform: rotate(var(--tilt, 0deg)); }
+.g-peg { position: absolute; top: 6px; width: 18px; height: 40px; z-index: 3; transform-origin: 50% 10%; pointer-events: none; }
+.g-peg-l { left: calc(25% - 9px); }
+.g-peg-r { left: calc(75% - 9px); }
+.g-cloth { position: relative; display: block; width: var(--cloth-w); height: var(--cloth-h); margin: 22px auto 0; isolation: isolate; }
+/* Each garment is a sheet of paper pegged to the line, so a white photo never turns into the wall behind it */
+.g-cloth::before { content: ""; position: absolute; inset: 0; z-index: -1; background: #fcf9ee; border: 1px solid rgba(74, 61, 44, .4);
+                   border-radius: 3px 6px 4px 7px / 6px 3px 7px 4px; box-shadow: 1px 3px 0 rgba(46, 42, 33, .14); }
+.g-cloth img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: 50% 0; mix-blend-mode: multiply; display: block; }
+.g-name { display: block; margin-top: 8px; padding: 0 8px; font-family: var(--hand); font-size: 20px; line-height: 1.05; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-item:hover .g-name { text-decoration: underline wavy var(--accent); text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.g-item[aria-pressed=true] .g-name { background: linear-gradient(transparent 55%, rgba(244, 214, 92, .7) 55%); display: inline-block; max-width: 92%; }
+.g-item:focus-visible .g-cloth { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: 10px; }
+
+/* The try-on count: a little paper tag hanging off the right peg */
+.g-tag { position: absolute; z-index: 4; right: 6px; top: 36px; padding: 1px 7px 2px 14px; background: #fffaf0; border: 1.2px solid var(--pencil);
+         border-radius: 2px 6px 6px 2px; font-family: var(--hand); font-size: 15px; line-height: 1.1; transform: rotate(7deg); transform-origin: 100% 0;
+         box-shadow: 1px 2px 0 rgba(46, 42, 33, .15); pointer-events: none; }
+.g-tag::before { content: ""; position: absolute; left: 4px; top: 50%; width: 5px; height: 5px; margin-top: -3px; border: 1.2px solid var(--pencil); border-radius: 50%; background: var(--well); }
+.g-ribbon { display: none; position: absolute; z-index: 4; left: calc(25% - 22px); top: 24px; width: 26px; height: 36px; pointer-events: none; transform: rotate(-6deg); }
+.g-item[aria-pressed=true] .g-ribbon { display: block; }
+
+/* Hover or keyboard focus: the garment sways on its pegs. */
+@keyframes g-swing { 0%, 100% { transform: rotate(var(--tilt, 0deg)); } 22% { transform: rotate(calc(var(--tilt, 0deg) + 2.6deg)); } 55% { transform: rotate(calc(var(--tilt, 0deg) - 2deg)); } 80% { transform: rotate(calc(var(--tilt, 0deg) + .8deg)); } }
+@media (prefers-reduced-motion: no-preference) {
+  .g-item:hover .g-sway, .g-item:focus-visible .g-sway { animation: g-swing 1.5s ease-in-out 1; }
+}
+
+/* Scroll arrows at the ends of a line */
+.g-arrow { position: absolute; z-index: 5; top: 118px; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; cursor: pointer;
+           border: 1.5px solid var(--pencil); border-radius: 46% 54% 50% 50% / 52% 48% 52% 48%; background: #fcf9ee; box-shadow: 2px 3px 0 rgba(46, 42, 33, .16); }
+.g-arrow:hover { background: #fff; }
+.g-arrow:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.g-arrow svg { width: 22px; height: 22px; }
+.g-arrow-l { left: 8px; }
+.g-arrow-r { right: 8px; }
+
+/* Lawn at the bottom, with the category signs stuck in it */
+.g-ground { position: relative; height: 100px; margin-top: -30px; pointer-events: none; }
+.g-grass { position: absolute; inset: 0; width: 100%; height: 100px; }
+.g-signs { position: absolute; left: 0; right: 0; bottom: 16px; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 22px; padding: 0 12px; pointer-events: none; }
+.g-sign { pointer-events: auto; position: relative; display: inline-flex; align-items: baseline; gap: 6px; margin-bottom: 22px; padding: 2px 14px 3px; cursor: pointer;
+          font-family: var(--hand); font-size: 22px; line-height: 1.1; color: var(--text); background: #e9d3a2; border: 1.5px solid #6b5230;
+          border-radius: 3px 7px 4px 8px / 7px 3px 8px 4px; box-shadow: 2px 3px 0 rgba(46, 42, 33, .18); transform: rotate(-1.5deg); }
+.g-sign:nth-child(even) { transform: rotate(1.6deg); }
+.g-sign::after { content: ""; position: absolute; left: 50%; top: 100%; width: 7px; height: 24px; margin-left: -3px; background: #c7a56e; border: 1.5px solid #6b5230; border-top: 0; }
+.g-sign-n { font-size: 15px; color: var(--text-2); }
+.g-sign:hover { background: #f1dfb4; }
+.g-sign[aria-pressed=true] { background: #f4e4a6; font-weight: 700; box-shadow: 2px 3px 0 var(--accent); }
+.g-sign:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* Empty garden */
+.g-empty { padding: 14px 18px; background: rgba(252, 249, 238, .92); border: 1px solid rgba(74, 61, 44, .4); border-radius: 6px 10px 6px 8px; position: absolute; z-index: 3; left: 50%; top: 92px; transform: translateX(-50%); width: min(420px, calc(100% - 140px)); display: grid; justify-items: center; gap: 6px; text-align: center; }
+.g-basket { width: 130px; height: 78px; }
+.g-empty-text { font-family: var(--hand); font-size: 32px; font-weight: 700; line-height: 1; }
+.g-empty-sub { font-size: var(--text-sm); }
+.g-empty-row .g-scroller { pointer-events: none; }
+
+/* --- Pop-in of a new upload --------------------------------------------------- */
+.g-slot.g-wait { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .g-slot.g-pop { animation: g-grow .5s ease-out both; }
+  .g-slot.g-pop .g-sway { animation: g-drop 1.7s cubic-bezier(.3, 0, .4, 1) both; }
+  .g-slot.g-pop .g-peg { animation: g-clip .45s .7s ease-out both; }
+  .g-slot.g-pop .g-tag { animation: g-fade .4s 1.5s both; }
+  .g-slot.g-pop .g-leaf { display: block; }
+  .g-slot.g-pop .g-leaf:nth-of-type(1) { animation: g-leaf 2.4s .2s ease-in-out both; }
+  .g-slot.g-pop .g-leaf:nth-of-type(2) { animation: g-leaf2 2.6s .5s ease-in-out both; }
+}
+.g-leaf { display: none; position: absolute; z-index: 6; left: 20%; top: -8px; width: 22px; height: 13px; pointer-events: none; }
+@keyframes g-grow { from { flex-basis: 0; width: 0; } to { flex-basis: var(--slot); width: var(--slot); } }
+@keyframes g-drop {
+  0% { transform: translateY(-230px) rotate(-16deg); opacity: 0; }
+  14% { opacity: 1; }
+  40% { transform: translateY(8px) rotate(5deg); }
+  54% { transform: translateY(-12px) rotate(-3.5deg); }
+  68% { transform: translateY(0) rotate(2.8deg); }
+  82% { transform: rotate(-1.6deg); }
+  100% { transform: rotate(var(--tilt, 0deg)); }
+}
+@keyframes g-clip { from { transform: translateY(-7px) rotate(-22deg) scaleY(1.12); } 60% { transform: translateY(1px) rotate(4deg); } to { transform: none; } }
+@keyframes g-fade { from { opacity: 0; transform: rotate(7deg) scale(.6); } }
+@keyframes g-leaf { 0% { transform: translate(-30px, -20px) rotate(0); opacity: 0; } 15% { opacity: 1; } 100% { transform: translate(110px, 210px) rotate(260deg); opacity: 0; } }
+@keyframes g-leaf2 { 0% { transform: translate(90px, -20px) rotate(40deg); opacity: 0; } 15% { opacity: 1; } 100% { transform: translate(-30px, 190px) rotate(-220deg); opacity: 0; } }
+
+/* --- Small screens: 16px gutters, a smaller line ------------------------------ */
+@media (max-width: 599px) {
+  .g-row { --slot: 160px; --cloth-w: 136px; --cloth-h: 176px; height: 292px; }
+  .g-post, .g-post-art { width: 52px; }
+  .g-post-art { height: 320px; }
+  .g-arrow { top: 98px; width: 36px; height: 36px; }
+  .g-empty { top: 84px; width: calc(100% - 100px); }
+  html[data-theme=garden] h1 { font-size: 36px; }
+  .g-sign { font-size: 20px; padding: 2px 11px 3px; }
+  .g-signs { gap: 4px 14px; }
+}

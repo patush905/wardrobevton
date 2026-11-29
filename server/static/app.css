@@ -432,3 +432,15 @@ div.thumb { cursor: default; }
 }
 
 .strip-empty { grid-column: 1 / -1; }
+
+/* --- Theme switcher (nav) ---------------------------------------------------- */
+.theme-switch { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; padding: 2px; gap: 2px; flex: none; }
+.theme-switch button { border: 0; background: transparent; color: var(--text-2); font-size: var(--text-xs); line-height: 1; padding: 6px 9px;
+                       border-radius: 999px; cursor: pointer; white-space: nowrap; }
+.theme-switch button:hover { color: var(--text); }
+.theme-switch button[aria-pressed=true] { background: var(--well); color: var(--text); font-weight: var(--medium); }
+@media (max-width: 719px) { .nav-user { gap: var(--space-2); } }
+
+/* Themes replace the tabs and the grid with a scene. Sleek never shows #scene. */
+html:not([data-theme=sleek]) #tabs, html:not([data-theme=sleek]) #grid { display: none; }
+html[data-theme=sleek] #scene { display: none; }
