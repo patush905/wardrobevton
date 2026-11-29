@@ -10,6 +10,7 @@ stance - than the VITON-HD eval, where every person is a studio model.
     python -m eval.street_eval --n 100                      # StreetTryOn
     python -m eval.street_eval --n 100 --name street_lora_x --lora x
     python -m eval.street_eval --dataset fashionpedia --name fp_plain --set person_crop=off,colour_fix=off
+    python -m eval.street_eval --dataset fashionpedia --model fashn      # FASHN v1.5, the deployed app
 
 Needs the StreetTryOn data in the wardrobe-street Volume
 (download_data.py::download_street_annotations, then download_street.py).
@@ -153,14 +154,17 @@ def main(argv: list[str] | None = None) -> int:
                         help="street = StreetTryOn Shop2Street, fashionpedia = Fashionpedia everyday photos")
     parser.add_argument("--name", default="", help="results go to eval/results/<name>/ (default <dataset>_eval)")
     parser.add_argument("--lora", default="", help="LoRA from modal_app/train_lora.py to apply")
+    parser.add_argument("--model", choices=("leffa", "fashn"), default="leffa",
+                        help="fashn = FASHN VTON v1.5, the deployed wardrobe-fashn app (modal_app/fashn_app.py)")
+    parser.add_argument("--gpu", default="", help="with --model fashn: run on this GPU instead of the deployed one's")
     parser.add_argument("--only", default="", help="comma-separated pair numbers to run, e.g. 1,12,33")
     parser.add_argument("--set", default="", dest="switches",
                         help="generate() switches, e.g. person_crop=off,colour_mode=single")
     args = parser.parse_args(argv)
     # On/off switches, and colour_mode=palette|single|off by name.
-    switches = {k: v if k == "colour_mode" else v.lower() in ("on", "true", "1", "yes")
+    switches = {k: v if k in ("colour_mode", "garment_photo") else v.lower() in ("on", "true", "1", "yes")
                 for k, v in (kv.split("=") for kv in args.switches.split(",") if kv)}
-    out = RESULTS / (args.name or f"{args.dataset}_eval")
+    out = RESULTS / (args.name or f"{args.dataset}_{'eval' if args.model == 'leffa' else args.model}")
     person_dir, pairs_path, how = DATASETS[args.dataset]
     inputs = RESULTS / "_inputs" / args.dataset
 
@@ -190,7 +194,11 @@ def main(argv: list[str] | None = None) -> int:
                     (inputs / kind / name).parent.mkdir(parents=True, exist_ok=True)
                     (inputs / kind / name).write_bytes(b)
 
-        leffa = Leffa(lora=args.lora)
+        if args.model == "fashn":
+            fashn = modal.Cls.from_name("wardrobe-fashn", "Fashn")
+            leffa = (fashn.with_options(gpu=args.gpu) if args.gpu else fashn)()
+        else:
+            leffa = Leffa(lora=args.lora)
 
         def run_one(r: dict) -> None:
             d = out / r["dir"]
@@ -202,7 +210,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"#{r['n']} missing input, skipped", flush=True)
                 return
             try:
-                res = leffa.run.remote(person.read_bytes(), cloth.read_bytes(), steps=args.steps, **switches)
+                extra = {"keep_raw": True} if args.model == "fashn" else {}
+                res = leffa.run.remote(person.read_bytes(), cloth.read_bytes(), steps=args.steps, **switches, **extra)
             except Exception as e:  # one bad pair shouldn't sink the run
                 if "couldn't find a person" in str(e):
                     (d / "no_person").touch()
@@ -211,6 +220,10 @@ def main(argv: list[str] | None = None) -> int:
             (d / "result.png").write_bytes(res["image"])
             (d / "mask.png").write_bytes(res["mask"])
             (d / "applied.json").write_text(json.dumps(res["applied"]))
+            if res.get("timings"):  # FASHN: seconds per stage on the GPU
+                (d / "timings.json").write_text(json.dumps({**res["timings"], "gpu": res.get("gpu", "")}))
+            if res.get("raw"):  # FASHN: the model's output before colour correction and paste-back
+                (d / "raw.png").write_bytes(res["raw"])
             print(f"done #{r['n']}/{len(rows)} {r['dir']}", flush=True)
 
         with ThreadPoolExecutor(CONCURRENCY) as pool:
@@ -226,6 +239,10 @@ def main(argv: list[str] | None = None) -> int:
             r["colour_de"] = colour_de((inputs / "cloth" / r["cloth"]).read_bytes(),
                                        gm.read_bytes() if gm.exists() else None,
                                        (d / "result.png").read_bytes(), (d / "mask.png").read_bytes())
+            if (d / "raw.png").exists():
+                r["colour_de_raw"] = colour_de((inputs / "cloth" / r["cloth"]).read_bytes(),
+                                               gm.read_bytes() if gm.exists() else None,
+                                               (d / "raw.png").read_bytes(), (d / "mask.png").read_bytes())
 
     de = np.array([r["colour_de"] for r in rows if r["colour_de"] is not None] or [np.nan])
     summary = {
@@ -238,8 +255,15 @@ def main(argv: list[str] | None = None) -> int:
         "person_cropped": sum("person_crop" in r["applied"] for r in rows),
         "colour_corrected": sum("colour" in r["applied"] for r in rows),
         "switches": switches,
+        "model": args.model,
         "per_pair": [{k: r[k] for k in ("n", "person", "cloth", "colour_de", "no_person", "applied")} for r in rows],
     }
+    raw = np.array([r["colour_de_raw"] for r in rows if r.get("colour_de_raw") is not None])
+    if len(raw):  # the same pairs before colour correction
+        summary["raw"] = {"colour_de_median": float(np.median(raw)), "colour_de_mean": float(raw.mean()),
+                          "colour_off_share": float((raw > 20).mean())}
+        for p, r in zip(summary["per_pair"], rows):
+            p["colour_de_raw"] = r.get("colour_de_raw")
     (out / "metrics.json").write_text(json.dumps(summary, indent=2))
     write_sheets(out, inputs, rows)
     write_ratings(out, rows)
