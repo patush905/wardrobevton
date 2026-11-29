@@ -842,3 +842,9 @@ body.page-login { background: radial-gradient(ellipse 70% 420px at 50% 0, var(--
    the whole panel up and cut off its title. clip clips the same way but can't
    be scrolled; the panel's body still scrolls on its own. */
 aside.panel { overflow: clip; }
+
+/* Add garment: advice about the photo (garment off the edge, strong shadow, unclear outline) */
+.photo-checks { border: 1px solid var(--brass, #b8893b); border-left-width: 4px; border-radius: 10px; padding: 10px 12px;
+                background: color-mix(in srgb, var(--brass, #b8893b) 10%, var(--surface)); font-size: 13px; }
+.photo-checks b { display: block; margin-bottom: 4px; }
+.photo-checks ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }

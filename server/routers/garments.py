@@ -9,6 +9,7 @@ a 404, the same as one that doesn't exist.
 """
 
 import asyncio
+import json
 import logging
 from typing import Annotated
 
@@ -42,14 +43,17 @@ async def cutout_preview(image: Annotated[UploadFile, File()], user: User = Depe
     """
     data = await image_jpeg(image, "garment photo")
     try:
-        out, why, evened = await asyncio.to_thread(cutout.cutout, data)
+        out, why, evened, checks = await asyncio.to_thread(cutout.cutout, data)
     except Exception:
         log.exception("background removal crashed")
         raise HTTPException(422, "Background removal isn't available right now. Your original photo will be used.")
     if out is None:
         raise HTTPException(422, f"Background removal {why}. Your original photo will be used.")
     # X-Shadows-Evened: 1 when even_light brightened a shadow, so the page can say so.
-    return Response(out, media_type="image/jpeg", headers={"X-Shadows-Evened": "1" if evened else "0"})
+    # X-Photo-Checks: JSON list of {code, message}, advice about the photo itself.
+    return Response(out, media_type="image/jpeg", headers={
+        "X-Shadows-Evened": "1" if evened else "0",
+        "X-Photo-Checks": json.dumps(checks, ensure_ascii=True)})
 
 
 @router.get("", response_model=list[Garment])

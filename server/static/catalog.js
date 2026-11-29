@@ -705,6 +705,8 @@ function clearCutout() {
     el.removeAttribute("src");
   }
   $("add-bg").hidden = true;
+  $("add-checks").hidden = true;
+  $("add-checks-list").replaceChildren();
   showError("add-bg-status", "");
 }
 
@@ -730,9 +732,14 @@ function requestCutout(file, previewImg) {
       return;
     }
     const evened = res.headers.get("X-Shadows-Evened") === "1";
+    let checks = [];
+    try { checks = JSON.parse(res.headers.get("X-Photo-Checks") || "[]"); } catch { checks = []; }
     const blob = await res.blob();
     if (mine !== cutout.turn) return;
     $("add-bg-removed-label").textContent = evened ? "Background removed · shadows evened" : "Background removed";
+    const list = $("add-checks-list");
+    list.replaceChildren(...checks.map((c) => h("li", {}, c.message)));
+    $("add-checks").hidden = checks.length === 0;
     cutout.blob = blob;
     $("add-bg-removed").src = URL.createObjectURL(blob);
     if (previewImg.src && !previewImg.hidden) $("add-bg-original").src = previewImg.src;

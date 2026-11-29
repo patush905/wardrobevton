@@ -39,6 +39,11 @@ MIN_GARMENT_L = 35  # darker garments are left alone (L*, 0-100)
 MIN_SHADOW_DL = 12  # smaller brightness spread across the garment isn't a shadow
 MAX_GAIN = 2.3  # never brighten anything more than this
 
+# Photo checks (photo_checks): advice shown in the add-garment dialog.
+EDGE_SHARE = 0.02  # garment on more than this share of a border strip = runs off that edge
+STRONG_SHADOW_DL = 25  # shadow worth telling the user about (the cream top had 56)
+MAX_UNSURE = 0.12  # uncertain outline pixels, as a share of the garment area (the cream top: ~5%)
+
 
 @lru_cache
 def _session():
@@ -106,8 +111,50 @@ def even_light(small_rgb: np.ndarray, small_alpha: np.ndarray, full_rgb: np.ndar
     return cv2.cvtColor(np.clip(big, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
 
 
-def cutout(jpeg: bytes) -> tuple[bytes | None, str, bool]:
-    """(JPEG of the garment on white, "", shadows evened?) or (None, why not offered, False). Blocking."""
+def photo_checks(small_rgb: np.ndarray, alpha: np.ndarray) -> list[dict]:
+    """What about this garment photo will hurt the try-on, as [{"code", "message"}].
+
+    Advice, never a refusal. Found on a real case: a cream top photographed
+    with both sleeves off the frame and a shadow across it came out khaki -
+    the colour correction couldn't measure it and the model copied the shadow.
+    """
+    import cv2
+
+    checks = []
+    a = alpha.astype(np.float32)
+    garment = a > 0.5
+    b = max(2, int(0.004 * max(a.shape)))
+    sides = {"top": a[:b], "bottom": a[-b:], "left": a[:, :b], "right": a[:, -b:]}
+    off = [name for name, strip in sides.items() if (strip > 0.5).mean() > EDGE_SHARE]
+    if off:
+        checks.append({"code": "edge", "message": (
+            f"The garment runs off the {' and '.join(off)} edge of the photo, so its true colour "
+            "can't be measured. Retake it with some space around the whole garment.")})
+
+    lab = cv2.cvtColor(small_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    L = lab[..., 0] * 100 / 255
+    m = garment.astype(np.float32)
+    s = SHADOW_SIGMA * max(m.shape)
+    illum = cv2.GaussianBlur(L * m, (0, 0), s) / np.maximum(cv2.GaussianBlur(m, (0, 0), s), 1e-3)
+    v = illum[garment]
+    if v.size and np.median(L[garment]) >= MIN_GARMENT_L:
+        shadow = float(np.percentile(v, 95) - np.percentile(v, 5))
+        if shadow >= STRONG_SHADOW_DL:
+            checks.append({"code": "shadow", "message": (
+                "There's a strong shadow across the garment. It has been evened out, but the "
+                "colour is most accurate from a photo in even light with no shadow on it.")})
+
+    unsure = ((a > 0.1) & (a < 0.9)).sum() / max(garment.sum(), 1)
+    if unsure > MAX_UNSURE:
+        checks.append({"code": "outline", "message": (
+            "The garment's outline is hard to tell from the background. Check the cut-out, "
+            "or photograph it on a plain surface that contrasts with it.")})
+    return checks
+
+
+def cutout(jpeg: bytes) -> tuple[bytes | None, str, bool, list[dict]]:
+    """(JPEG of the garment on white, "", shadows evened?, photo checks) or
+    (None, why not offered, False, []). Blocking."""
     from rembg import remove
 
     img = Image.open(io.BytesIO(jpeg)).convert("RGB")
@@ -118,11 +165,11 @@ def cutout(jpeg: bytes) -> tuple[bytes | None, str, bool]:
     hard = np.asarray(alpha) > 127
     share = float(hard.mean())
     if share < MIN_FOREGROUND:
-        return None, "couldn't find the garment in the photo", False
+        return None, "couldn't find the garment in the photo", False, []
     if share > MAX_FOREGROUND:
-        return None, "couldn't separate the garment from the background", False
+        return None, "couldn't separate the garment from the background", False, []
     if _main_part_share(hard) < MIN_MAIN_PART:
-        return None, "the garment came out in pieces", False
+        return None, "the garment came out in pieces", False, []
 
     # Scale the mask to full size; a 1 px blur hides the stair-steps.
     full_alpha = alpha.resize(img.size, Image.BILINEAR).filter(ImageFilter.GaussianBlur(1))
@@ -133,4 +180,4 @@ def cutout(jpeg: bytes) -> tuple[bytes | None, str, bool]:
     out.paste(garment, mask=full_alpha)
     buf = io.BytesIO()
     out.save(buf, "JPEG", quality=95)
-    return buf.getvalue(), "", evened is not None
+    return buf.getvalue(), "", evened is not None, photo_checks(np.asarray(small), np.asarray(alpha) / 255.0)
