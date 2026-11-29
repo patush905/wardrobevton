@@ -9,6 +9,7 @@ stance - than the VITON-HD eval, where every person is a studio model.
     python -m eval.street_eval --dataset fashionpedia --n 100
     python -m eval.street_eval --n 100                      # StreetTryOn
     python -m eval.street_eval --n 100 --name street_lora_x --lora x
+    python -m eval.street_eval --dataset fashionpedia --name fp_plain --set person_crop=off,colour_fix=off
 
 Needs the StreetTryOn data in the wardrobe-street Volume
 (download_data.py::download_street_annotations, then download_street.py).
@@ -153,7 +154,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", default="", help="results go to eval/results/<name>/ (default <dataset>_eval)")
     parser.add_argument("--lora", default="", help="LoRA from modal_app/train_lora.py to apply")
     parser.add_argument("--only", default="", help="comma-separated pair numbers to run, e.g. 1,12,33")
+    parser.add_argument("--set", default="", dest="switches",
+                        help="generate() switches, e.g. person_crop=off,colour_fix=off")
     args = parser.parse_args(argv)
+    switches = {k: v.lower() in ("on", "true", "1", "yes")
+                for k, v in (kv.split("=") for kv in args.switches.split(",") if kv)}
     out = RESULTS / (args.name or f"{args.dataset}_eval")
     person_dir, pairs_path, how = DATASETS[args.dataset]
     inputs = RESULTS / "_inputs" / args.dataset
@@ -196,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"#{r['n']} missing input, skipped", flush=True)
                 return
             try:
-                res = leffa.run.remote(person.read_bytes(), cloth.read_bytes(), steps=args.steps)
+                res = leffa.run.remote(person.read_bytes(), cloth.read_bytes(), steps=args.steps, **switches)
             except Exception as e:  # one bad pair shouldn't sink the run
                 if "couldn't find a person" in str(e):
                     (d / "no_person").touch()
@@ -214,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         d = out / r["dir"]
         r["no_person"] = (d / "no_person").exists()
         r["colour_de"] = None
+        r["applied"] = json.loads((d / "applied.json").read_text()) if (d / "applied.json").exists() else {}
         if (d / "result.png").exists():
             gm = inputs / "cloth-mask" / r["cloth"]
             r["colour_de"] = colour_de((inputs / "cloth" / r["cloth"]).read_bytes(),
@@ -228,7 +234,10 @@ def main(argv: list[str] | None = None) -> int:
         "colour_de_median": float(np.median(de)),
         "colour_de_mean": float(de.mean()),
         "colour_off_share": float((de > 20).mean()),  # visibly a different colour
-        "per_pair": [{k: r[k] for k in ("n", "person", "cloth", "colour_de", "no_person")} for r in rows],
+        "person_cropped": sum("person_crop" in r["applied"] for r in rows),
+        "colour_corrected": sum("colour" in r["applied"] for r in rows),
+        "switches": switches,
+        "per_pair": [{k: r[k] for k in ("n", "person", "cloth", "colour_de", "no_person", "applied")} for r in rows],
     }
     (out / "metrics.json").write_text(json.dumps(summary, indent=2))
     write_sheets(out, inputs, rows)

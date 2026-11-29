@@ -142,7 +142,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="fit options, e.g. length=longer,tuck=on (see modal_app/masks.py "
                              "FIT_OPTIONS). Unpaired only: the paired test has no fit to choose")
     parser.add_argument("--only", default="", help="comma-separated pair numbers to run, e.g. 1,12,33")
+    parser.add_argument("--set", default="", dest="switches",
+                        help="generate() switches, e.g. person_crop=off,colour_fix=off")
     args = parser.parse_args(argv)
+    switches = {k: v.lower() in ("on", "true", "1", "yes")
+                for k, v in (kv.split("=") for kv in args.switches.split(",") if kv)}
     global OUT
     OUT = RESULTS / args.name
 
@@ -181,11 +185,12 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 try:
                     res = leffa.run.remote(person, (INPUTS / "cloth" / cloth).read_bytes(),
-                                           steps=args.steps, extend=args.extend, fit=fit)
+                                           steps=args.steps, extend=args.extend, fit=fit, **switches)
                 except Exception as e:  # one bad pair shouldn't sink the run
                     print(f"#{r['n']} {name} failed: {e}", flush=True)
                     continue
                 (d / f"{name}.png").write_bytes(res["image"])
+                (d / f"{name}_applied.json").write_text(json.dumps(res["applied"]))
                 if name == "unpaired":
                     (d / "unpaired_mask.png").write_bytes(res["mask"])
             print(f"done #{r['n']}/{len(rows)} {r['dir']}", flush=True)
