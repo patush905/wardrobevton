@@ -836,3 +836,9 @@ body.page-login { background: radial-gradient(ellipse 70% 420px at 50% 0, var(--
   button.tile:hover .tile-img, button.tile:focus-visible .tile-img, .history-tile:hover .tile-img, .history-tile:focus-within .tile-img,
   #result:not([hidden]) .result-img img, #result:not([hidden]) .result-img::before, .skeleton-tile .icon.hanger { animation: none !important; }
 }
+
+/* The side panel clips its content but must never scroll itself: with
+   overflow:hidden, focusing or scrolling-into-view something inside it shifted
+   the whole panel up and cut off its title. clip clips the same way but can't
+   be scrolled; the panel's body still scrolls on its own. */
+aside.panel { overflow: clip; }
