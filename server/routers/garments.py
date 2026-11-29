@@ -33,7 +33,8 @@ NAME_MAX = 80
 
 @router.post("/cutout")
 async def cutout_preview(image: Annotated[UploadFile, File()], user: User = Depends(current_user)):
-    """The photo with its background removed (garment on white), as a JPEG.
+    """The photo with its background removed (garment on white), as a JPEG,
+    with shadows across the garment evened out when there are any.
 
     Nothing is stored: the page shows this next to the original and uploads
     whichever one the user picks to POST /api/garments. 422 when the cut-out
@@ -41,13 +42,14 @@ async def cutout_preview(image: Annotated[UploadFile, File()], user: User = Depe
     """
     data = await image_jpeg(image, "garment photo")
     try:
-        out, why = await asyncio.to_thread(cutout.cutout, data)
+        out, why, evened = await asyncio.to_thread(cutout.cutout, data)
     except Exception:
         log.exception("background removal crashed")
         raise HTTPException(422, "Background removal isn't available right now. Your original photo will be used.")
     if out is None:
         raise HTTPException(422, f"Background removal {why}. Your original photo will be used.")
-    return Response(out, media_type="image/jpeg")
+    # X-Shadows-Evened: 1 when even_light brightened a shadow, so the page can say so.
+    return Response(out, media_type="image/jpeg", headers={"X-Shadows-Evened": "1" if evened else "0"})
 
 
 @router.get("", response_model=list[Garment])

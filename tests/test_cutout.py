@@ -31,7 +31,7 @@ def _run(monkeypatch, mask):
 def test_good_mask_gives_garment_on_white(monkeypatch):
     m = np.zeros((400, 300), np.uint8)
     m[100:300, 75:225] = 255
-    out, why = _run(monkeypatch, m)
+    out, why, evened = _run(monkeypatch, m)
     assert why == "" and out is not None
     img = np.asarray(Image.open(io.BytesIO(out)).convert("RGB"))
     assert img[5, 5].min() > 245  # background is white
@@ -41,12 +41,12 @@ def test_good_mask_gives_garment_on_white(monkeypatch):
 def test_speck_is_not_offered(monkeypatch):
     m = np.zeros((400, 300), np.uint8)
     m[10:15, 10:15] = 255
-    out, why = _run(monkeypatch, m)
+    out, why, _ = _run(monkeypatch, m)
     assert out is None and "find" in why
 
 
 def test_everything_kept_is_not_offered(monkeypatch):
-    out, why = _run(monkeypatch, np.full((400, 300), 255, np.uint8))
+    out, why, _ = _run(monkeypatch, np.full((400, 300), 255, np.uint8))
     assert out is None and "separate" in why
 
 
@@ -54,16 +54,40 @@ def test_pieces_are_not_offered(monkeypatch):
     m = np.zeros((400, 300), np.uint8)
     m[50:150, 30:120] = 255
     m[250:350, 180:270] = 255
-    out, why = _run(monkeypatch, m)
+    out, why, _ = _run(monkeypatch, m)
     assert out is None and "pieces" in why
 
 
 async def test_endpoint_returns_jpeg_or_422(client, monkeypatch):
-    monkeypatch.setattr(cutout, "cutout", lambda data: (data, ""))
+    monkeypatch.setattr(cutout, "cutout", lambda data: (data, "", True))
     files = {"image": ("g.jpg", _jpeg(Image.new("RGB", (64, 64), "navy")), "image/jpeg")}
     r = await client.post("/api/garments/cutout", files=files)
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert r.headers["x-shadows-evened"] == "1"
 
-    monkeypatch.setattr(cutout, "cutout", lambda data: (None, "the garment came out in pieces"))
+    monkeypatch.setattr(cutout, "cutout", lambda data: (None, "the garment came out in pieces", False))
     r = await client.post("/api/garments/cutout", files=files)
     assert r.status_code == 422 and "original photo will be used" in r.json()["detail"]
+
+
+def _garment(colour, shadow):
+    """A 200x300 garment of `colour`, its top half darkened by `shadow` (0..1), mask covering it."""
+    rgb = np.full((300, 200, 3), colour, np.uint8)
+    ramp = np.linspace(1 - shadow, 1, 150)[:, None, None]
+    rgb[:150] = (rgb[:150] * ramp).astype(np.uint8)
+    return rgb, np.ones((300, 200))
+
+
+def test_even_light_brightens_a_shadow():
+    rgb, a = _garment((235, 228, 210), shadow=0.45)
+    out = cutout.even_light(rgb, a, rgb, a)
+    assert out is not None
+    assert out[10].mean() - rgb[10].mean() > 40   # the shadowed top got much brighter
+    assert abs(int(out[250].mean()) - int(rgb[250].mean())) < 6  # the lit part barely moved
+
+
+def test_even_light_leaves_dark_and_even_garments_alone():
+    rgb, a = _garment((25, 25, 28), shadow=0.45)
+    assert cutout.even_light(rgb, a, rgb, a) is None  # black stays black
+    rgb, a = _garment((40, 90, 100), shadow=0.0)
+    assert cutout.even_light(rgb, a, rgb, a) is None  # no shadow, nothing to do

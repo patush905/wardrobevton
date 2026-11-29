@@ -31,6 +31,14 @@ MIN_FOREGROUND = 0.03  # less: it found a speck, not a garment
 MAX_FOREGROUND = 0.92  # more: it kept the background too
 MIN_MAIN_PART = 0.85  # the biggest connected piece must hold this share of the foreground
 
+# Shadow evening (even_light). Tuned on a cream top half in shadow (shadow
+# 53 L, evened cleanly) and checked to leave a black top (median L 13) and an
+# evenly lit teal tee (shadow 1 L) alone.
+SHADOW_SIGMA = 0.06  # blur for the lighting field, as a share of the image size
+MIN_GARMENT_L = 35  # darker garments are left alone (L*, 0-100)
+MIN_SHADOW_DL = 12  # smaller brightness spread across the garment isn't a shadow
+MAX_GAIN = 2.3  # never brighten anything more than this
+
 
 @lru_cache
 def _session():
@@ -49,8 +57,57 @@ def _main_part_share(mask: np.ndarray) -> float:
     return float(sizes.max() / sizes.sum())
 
 
-def cutout(jpeg: bytes) -> tuple[bytes | None, str]:
-    """(JPEG of the garment on white, "") or (None, why it was not offered). Blocking."""
+def even_light(small_rgb: np.ndarray, small_alpha: np.ndarray, full_rgb: np.ndarray,
+               full_alpha: np.ndarray) -> np.ndarray | None:
+    """Brighten shadowed parts of the garment and take out their cool shadow tint.
+
+    A shadow across a garment photo is part of the garment's pixels, so
+    background removal keeps it, and the try-on model copies it: a cream top
+    half in shadow came out beige-grey. The correction is a smooth field (the
+    garment's own brightness and tint, blurred a lot), so prints, folds and
+    texture ride along unchanged. Computed at work size, applied at full size.
+
+    None when there's nothing to fix: a dark garment (brightening it would turn
+    black into grey) or no real shadow.
+    """
+    import cv2
+
+    lab = cv2.cvtColor(small_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    m = (small_alpha > 0.5).astype(np.float32)
+    if m.sum() < 100:
+        return None
+    s = SHADOW_SIGMA * max(m.shape)
+
+    def field(x):  # blur inside the garment only
+        return cv2.GaussianBlur(x * m, (0, 0), s) / np.maximum(cv2.GaussianBlur(m, (0, 0), s), 1e-3)
+
+    L, A, B = lab[..., 0], lab[..., 1], lab[..., 2]
+    illum = field(L)
+    v = illum[m > 0]
+    median_L = float(np.median(L[m > 0])) * 100 / 255
+    shadow = float(np.percentile(v, 95) - np.percentile(v, 5)) * 100 / 255
+    if median_L < MIN_GARMENT_L or shadow < MIN_SHADOW_DL:
+        return None
+
+    target = np.percentile(v, 90)
+    gain = np.clip(target / np.maximum(illum, 1), 1.0, MAX_GAIN)
+    depth = np.clip((target - illum) / max(target - np.percentile(v, 5), 1), 0, 1)  # 0 lit, 1 darkest
+    lit = (illum >= np.percentile(v, 75)) & (m > 0)
+    da = (np.median(A[lit]) - field(A)) * depth
+    db = (np.median(B[lit]) - field(B)) * depth
+
+    h, w = full_rgb.shape[:2]
+    up = lambda x: cv2.resize(x.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)  # noqa: E731
+    big = cv2.cvtColor(full_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    a = full_alpha.astype(np.float32)
+    big[..., 0] = big[..., 0] * (1 + (up(gain) - 1) * a)
+    big[..., 1] += up(da) * a
+    big[..., 2] += up(db) * a
+    return cv2.cvtColor(np.clip(big, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+
+def cutout(jpeg: bytes) -> tuple[bytes | None, str, bool]:
+    """(JPEG of the garment on white, "", shadows evened?) or (None, why not offered, False). Blocking."""
     from rembg import remove
 
     img = Image.open(io.BytesIO(jpeg)).convert("RGB")
@@ -61,16 +118,19 @@ def cutout(jpeg: bytes) -> tuple[bytes | None, str]:
     hard = np.asarray(alpha) > 127
     share = float(hard.mean())
     if share < MIN_FOREGROUND:
-        return None, "couldn't find the garment in the photo"
+        return None, "couldn't find the garment in the photo", False
     if share > MAX_FOREGROUND:
-        return None, "couldn't separate the garment from the background"
+        return None, "couldn't separate the garment from the background", False
     if _main_part_share(hard) < MIN_MAIN_PART:
-        return None, "the garment came out in pieces"
+        return None, "the garment came out in pieces", False
 
     # Scale the mask to full size; a 1 px blur hides the stair-steps.
-    alpha = alpha.resize(img.size, Image.BILINEAR).filter(ImageFilter.GaussianBlur(1))
+    full_alpha = alpha.resize(img.size, Image.BILINEAR).filter(ImageFilter.GaussianBlur(1))
+    evened = even_light(np.asarray(small), np.asarray(alpha) / 255.0,
+                        np.asarray(img), np.asarray(full_alpha) / 255.0)
+    garment = Image.fromarray(evened) if evened is not None else img
     out = Image.new("RGB", img.size, (255, 255, 255))
-    out.paste(img, mask=alpha)
+    out.paste(garment, mask=full_alpha)
     buf = io.BytesIO()
     out.save(buf, "JPEG", quality=95)
-    return buf.getvalue(), ""
+    return buf.getvalue(), "", evened is not None

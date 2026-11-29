@@ -728,8 +728,10 @@ function requestCutout(file, previewImg) {
         : "Couldn't remove the background. Your original photo will be used.");
       return;
     }
+    const evened = res.headers.get("X-Shadows-Evened") === "1";
     const blob = await res.blob();
     if (mine !== cutout.turn) return;
+    $("add-bg-removed-label").textContent = evened ? "Background removed · shadows evened" : "Background removed";
     cutout.blob = blob;
     $("add-bg-removed").src = URL.createObjectURL(blob);
     if (previewImg.src && !previewImg.hidden) $("add-bg-original").src = previewImg.src;
