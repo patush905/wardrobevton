@@ -8,14 +8,17 @@ Leffa (its own agnostic mask) on N VITON-HD test pairs, two ways:
              the standard VITON-HD paired metrics.
 
     python -m eval.leffa_eval --n 100
+    python -m eval.leffa_eval --n 100 --name lora_mask_aug --lora mask-aug
 
-Writes eval/results/leffa_eval/:
+Writes eval/results/<name>/ (default leffa_eval):
   <person>__<cloth>/{unpaired,unpaired_mask,paired}.png
   sheet_01.jpg ...  20 numbered cells per page: person | cloth | result
   ratings.csv       one row per number, fill in ok (y/n) and the failure tag
   metrics.json      paired SSIM / LPIPS, mean and per pair
 
 Reruns skip pairs that already have outputs, so a crash halfway resumes.
+Use a new --name whenever the pipeline changes, then compare runs side by
+side with `python -m eval.rating_page --name <new> --baseline <old>`.
 """
 
 from __future__ import annotations
@@ -38,7 +41,9 @@ if modal.is_local():
     import numpy as np
 
 ROOT = "/data/viton-hd/zalando-hd-resized"
-OUT = Path("eval/results/leffa_eval")
+RESULTS = Path("eval/results")
+INPUTS = RESULTS / "_inputs"  # dataset images, shared by every run
+OUT = RESULTS / "leffa_eval"  # this run's outputs; main() points it at --name
 CELL = (192, 256)  # one tile in the rating sheets
 PER_PAGE, COLS = 20, 4
 CONCURRENCY = 4  # parallel Leffa calls; Modal scales containers to match
@@ -101,8 +106,8 @@ def write_sheets(rows: list[dict]) -> None:
             d = OUT / r["dir"]
             read = lambda p: cv2.imread(str(p)) if p.exists() else None  # noqa: E731
             cells.append(np.hstack([
-                tile(read(OUT / "_inputs" / "image" / r["person"]), f"#{r['n']}"),
-                tile(read(OUT / "_inputs" / "cloth" / r["cloth"])),
+                tile(read(INPUTS / "image" / r["person"]), f"#{r['n']}"),
+                tile(read(INPUTS / "cloth" / r["cloth"])),
                 tile(read(d / "unpaired.png"), "" if (d / "unpaired.png").exists() else "FAILED"),
                 pad,
             ]))
@@ -111,11 +116,35 @@ def write_sheets(rows: list[dict]) -> None:
         cv2.imwrite(str(OUT / f"sheet_{start // PER_PAGE + 1:02d}.jpg"), grid, [cv2.IMWRITE_JPEG_QUALITY, 88])
 
 
+def write_ratings(rows: list[dict]) -> None:
+    """One row per pair, keeping any ok/failure/notes already filled in."""
+    ratings = OUT / "ratings.csv"
+    filled = {}
+    if ratings.exists():
+        with ratings.open() as f:
+            filled = {(r["person"], r["cloth"]): r for r in csv.DictReader(f)}
+    with ratings.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["n", "person", "cloth", "ok", "failure", "notes"])
+        for r in rows:
+            old = filled.get((r["person"], r["cloth"]), {})
+            w.writerow([r["n"], r["person"], r["cloth"], old.get("ok", ""), old.get("failure", ""), old.get("notes", "")])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Leffa eval on VITON-HD test pairs.")
     parser.add_argument("--n", type=int, default=100)
     parser.add_argument("--steps", type=int, default=50)
+    parser.add_argument("--name", default="leffa_eval", help="results go to eval/results/<name>/")
+    parser.add_argument("--lora", default="", help="LoRA from modal_app/train_lora.py to apply")
+    parser.add_argument("--extend", type=float, default=None, help="mask growth below the hips (see Leffa.run)")
+    parser.add_argument("--fit", default="",
+                        help="fit options, e.g. length=longer,tuck=on (see modal_app/masks.py "
+                             "FIT_OPTIONS). Unpaired only: the paired test has no fit to choose")
+    parser.add_argument("--only", default="", help="comma-separated pair numbers to run, e.g. 1,12,33")
     args = parser.parse_args(argv)
+    global OUT
+    OUT = RESULTS / args.name
 
     with modal.enable_output(), app.run():
         (pairs_txt,) = read_files.remote(["test_pairs.txt"])
@@ -124,30 +153,35 @@ def main(argv: list[str] | None = None) -> int:
             {"n": i, "person": p, "cloth": c, "dir": f"{Path(p).stem}__{Path(c).stem}"}
             for i, (p, c) in enumerate(pairs, 1)
         ]
+        if args.only:
+            keep = {int(n) for n in args.only.split(",")}
+            rows = [r for r in rows if r["n"] in keep]
 
         # Inputs: the person, their own shirt (paired), the assigned shirt (unpaired).
         need = sorted({f"image/{r['person']}" for r in rows}
                       | {f"cloth/{r['person']}" for r in rows}
                       | {f"cloth/{r['cloth']}" for r in rows})
-        need = [p for p in need if not (OUT / "_inputs" / p).exists()]
+        need = [p for p in need if not (INPUTS / p).exists()]
         for start in range(0, len(need), 50):
             chunk = need[start : start + 50]
             for p, b in zip(chunk, read_files.remote([f"test/{p}" for p in chunk])):
-                (OUT / "_inputs" / p).parent.mkdir(parents=True, exist_ok=True)
-                (OUT / "_inputs" / p).write_bytes(b)
+                (INPUTS / p).parent.mkdir(parents=True, exist_ok=True)
+                (INPUTS / p).write_bytes(b)
 
-        leffa = Leffa()
+        leffa = Leffa(lora=args.lora)
+        fit = dict(kv.split("=") for kv in args.fit.split(",")) if args.fit else None
+        kinds = (("unpaired", "cloth"),) if fit else (("unpaired", "cloth"), ("paired", "person"))
 
         def run_one(r: dict) -> None:
             d = OUT / r["dir"]
             d.mkdir(parents=True, exist_ok=True)
-            person = (OUT / "_inputs" / "image" / r["person"]).read_bytes()
-            for name, cloth in (("unpaired", r["cloth"]), ("paired", r["person"])):
+            person = (INPUTS / "image" / r["person"]).read_bytes()
+            for name, cloth in ((name, r[key]) for name, key in kinds):
                 if (d / f"{name}.png").exists():
                     continue
                 try:
-                    res = leffa.run.remote(person, (OUT / "_inputs" / "cloth" / cloth).read_bytes(),
-                                           steps=args.steps)
+                    res = leffa.run.remote(person, (INPUTS / "cloth" / cloth).read_bytes(),
+                                           steps=args.steps, extend=args.extend, fit=fit)
                 except Exception as e:  # one bad pair shouldn't sink the run
                     print(f"#{r['n']} {name} failed: {e}", flush=True)
                     continue
@@ -161,13 +195,13 @@ def main(argv: list[str] | None = None) -> int:
 
         scored = [r for r in rows if (OUT / r["dir"] / "paired.png").exists()]
         results = score.remote([
-            ((OUT / "_inputs" / "image" / r["person"]).read_bytes(), (OUT / r["dir"] / "paired.png").read_bytes())
+            ((INPUTS / "image" / r["person"]).read_bytes(), (OUT / r["dir"] / "paired.png").read_bytes())
             for r in scored
-        ])
+        ]) if scored else []
 
     per_pair = [{"n": r["n"], "person": r["person"], **m} for r, m in zip(scored, results)]
-    ssim = np.array([m["ssim"] for m in per_pair])
-    lp = np.array([m["lpips"] for m in per_pair])
+    ssim = np.array([m["ssim"] for m in per_pair] or [np.nan])
+    lp = np.array([m["lpips"] for m in per_pair] or [np.nan])
     summary = {
         "pairs": len(rows),
         "unpaired_generated": sum((OUT / r["dir"] / "unpaired.png").exists() for r in rows),
@@ -179,12 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     (OUT / "metrics.json").write_text(json.dumps(summary, indent=2))
 
     write_sheets(rows)
-    ratings = OUT / "ratings.csv"
-    if not ratings.exists():  # don't clobber ratings already filled in
-        with ratings.open("w", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(["n", "person", "cloth", "ok", "failure", "notes"])
-            w.writerows([r["n"], r["person"], r["cloth"], "", "", ""] for r in rows)
+    write_ratings(rows)
 
     print(f"SSIM {summary['ssim_mean']:.3f} ± {summary['ssim_std']:.3f}   "
           f"LPIPS {summary['lpips_mean']:.3f} ± {summary['lpips_std']:.3f}   "

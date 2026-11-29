@@ -1,4 +1,14 @@
-<!--
-  Layout shared by every page: <head>, nav, flash messages, {% block content %}.
-  Include the HTMX script tag here once.
--->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}AI Wardrobe{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top"><a href="/" class="brand">AI Wardrobe</a><span class="tag">demo</span></header>
+  <main>{% block content %}{% endblock %}</main>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

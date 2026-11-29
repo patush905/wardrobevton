@@ -22,13 +22,26 @@ SCHP nor OpenPose runs:
     modal run modal_app/leffa_app.py --person person.jpg --cloth top.jpg \
         --mask out/person_upper_mask.png --pose out/person_pose.json
 
+With Leffa's own mask, upper-body try-ons also get the corrections in
+masks.py (a skirt wrongly swallowed by the mask, a top + skirt parsed as one
+dress). --lora <name> applies a LoRA from train_lora.py to the VITON-HD model
+and grows the mask below the hips to match how it was trained. Experimental:
+the first adapter (mask-aug) scores worse than no LoRA, see train_lora.py.
+
+    modal run modal_app/leffa_app.py --person person.jpg --cloth top.jpg --lora mask-aug
+
 Two checkpoints:
   viton_hd   - VITON-HD, tops only, frontal women; the stronger model for tops
   dress_code - DressCode, upper_body / lower_body / dresses; use this for pants
 
-Still to come (see server/vton/modal_leffa.py): a @modal.fastapi_endpoint that
-takes signed image URLs, writes the result to Supabase Storage and calls back
-to /internal/jobs/{id}/complete.
+Fit: the person picks how the garment should sit (length, width, tucked,
+cropped) and masks.apply_fit reshapes the mask to match - Leffa has no text
+input, the mask is the only way to tell it. --fit length=longer,width=loose
+
+The website calls the `tryon` web endpoint (deployed with `modal deploy
+modal_app/leffa_app.py`): JSON in with base64 images, JSON out with the result,
+guarded by a bearer token from the "wardrobe-endpoint" Secret. See
+docs/architecture.md for the full request flow.
 
 Cold starts are the thing to design around: expect 30s+ on the first request
 after idle. scaledown_window keeps a container alive between requests;
@@ -78,17 +91,22 @@ image = (
         "tqdm",
         "psutil",
         "av",  # imported by the vendored densepose code
+        "fastapi[standard]",  # the web endpoint
     )
     .run_commands(
         "git clone https://github.com/franciszzj/Leffa /leffa",
         f"cd /leffa && git checkout {LEFFA_COMMIT}",
     )
+    # masks.py and lora.py, importable however this file is launched.
+    .add_local_python_source("modal_app")
 )
 
 weights = modal.Volume.from_name("tryon-weights", create_if_missing=True)
 
 # Must match LEFFA_DIR in download_weights.py.
 LEFFA_DIR = "/weights/leffa"
+# LoRA adapters written by train_lora.py: LORA_DIR/<name>/lora.safetensors
+LORA_DIR = f"{LEFFA_DIR}/lora"
 
 W, H = 768, 1024  # Leffa's working resolution
 
@@ -146,8 +164,34 @@ def pose_mask(mask, landmarks: list[dict], size: tuple[int, int], garment: str, 
     return Image.fromarray(m)
 
 
-@app.cls(gpu="L40S", image=image, volumes={"/weights": weights}, scaledown_window=300, timeout=600)
+# The starting noise matters more than it should: with some seeds Leffa paints
+# a grey or patterned patch across plain black tops, whoever is wearing them.
+# Of the seeds tried on ten black tops from the eval set, 1 and 4 gave no
+# patches; 42 (Leffa's default) gave five, 3, 6, 7 and 8 were bad too.
+GOOD_SEED = 1
+
+# Mask growth (in torso lengths below the hips) used with a LoRA from
+# train_lora.py. Inside the range it was trained on.
+LORA_EXTEND = 0.15
+
+with image.imports():
+    from fastapi import HTTPException, Request
+
+
+@app.cls(
+    gpu="L40S",
+    image=image,
+    volumes={"/weights": weights},
+    # TRYON_TOKEN: the bearer token the website sends to the web endpoint.
+    secrets=[modal.Secret.from_name("wardrobe-endpoint")],
+    scaledown_window=300,
+    timeout=600,
+)
 class Leffa:
+    # Name of a LoRA from train_lora.py to apply to the VITON-HD model, e.g.
+    # Leffa(lora="mask-aug"). Each value gets its own containers.
+    lora: str = modal.parameter(default="")
+
     @modal.enter()
     def load(self):
         import sys
@@ -184,8 +228,105 @@ class Leffa:
             for name, ckpt in (("viton_hd", "virtual_tryon.pth"), ("dress_code", "virtual_tryon_dc.pth"))
         }
 
+        if self.lora:
+            from modal_app.lora import load_lora
+
+            net = self.inference["viton_hd"].model
+            load_lora(net.unet, f"{LORA_DIR}/{self.lora}/lora.safetensors")
+            net.half().to(self.inference["viton_hd"].device)
+
     @modal.method()
-    def run(
+    def preprocess(self, person: bytes) -> dict:
+        """What Leffa's mask is built from, for inspecting or prototyping masks locally.
+
+        Returns {"parse": png bytes, "keypoints": [[x, y] * 18], "densepose": png
+        bytes}. parse and keypoints are at 384x512
+        (half of the working resolution). parse is a label map with the indices
+        in leffa_utils.utils.label_map; keypoints are OpenPose's, [0, 0] if missed.
+        """
+        import io
+
+        import numpy as np
+        from leffa_utils.utils import resize_and_center
+        from PIL import Image
+
+        src = resize_and_center(Image.open(io.BytesIO(person)), W, H)
+        small = src.resize((W // 2, H // 2))
+        parse, _ = self.parsing(small)
+        keypoints = self.openpose(small)["pose_keypoints_2d"]
+
+        def png(array):
+            buf = io.BytesIO()
+            Image.fromarray(array).save(buf, "PNG")
+            return buf.getvalue()
+
+        return {
+            "parse": png(np.array(parse, dtype=np.uint8)),
+            "keypoints": [[float(x), float(y)] for x, y in keypoints],
+            # The DensePose image the VITON-HD model is conditioned on (768x1024).
+            "densepose": png(np.ascontiguousarray(self.densepose.predict_seg(np.array(src))[:, :, ::-1])),
+        }
+
+    @modal.method()
+    def run(self, *args, **kwargs) -> dict:
+        """Python entry point (modal run, eval/). Same arguments as generate()."""
+        return self.generate(*args, **kwargs)
+
+    @modal.fastapi_endpoint(method="POST")
+    async def tryon(self, request: "Request") -> dict:
+        """The website's entry point. POST JSON, Authorization: Bearer <TRYON_TOKEN>.
+
+        In:  {"person": b64, "garment": b64, "category": "upper_body",
+              "fit": {"length": "longer", ...}, "seed": 1, "steps": 30,
+              "keep": b64 png (optional, white = leave untouched),
+              "protect_hands": true}
+        Out: {"image": b64 png, "mask": b64 png, "seed", "model", "applied",
+              "duration_ms"}
+        """
+        import asyncio
+        import base64
+        import binascii
+        import hmac
+        import os
+        import time
+
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if not hmac.compare_digest(token.encode(), os.environ["TRYON_TOKEN"].encode()):
+            raise HTTPException(401, "bad or missing bearer token")
+        try:
+            body = await request.json()
+            person = base64.b64decode(body["person"], validate=True)
+            garment = base64.b64decode(body["garment"], validate=True)
+            keep = base64.b64decode(body["keep"], validate=True) if body.get("keep") else None
+        except (ValueError, KeyError, TypeError, binascii.Error):
+            raise HTTPException(400, "body must be JSON with base64 'person' and 'garment' (and optional 'keep')")
+
+        start = time.monotonic()
+        try:
+            res = await asyncio.to_thread(
+                self.generate,
+                person,
+                garment,
+                garment=body.get("category", "upper_body"),
+                fit=body.get("fit"),
+                seed=int(body.get("seed", GOOD_SEED)),
+                steps=int(body.get("steps", 30)),
+                keep=keep,
+                protect_hands=bool(body.get("protect_hands", True)),
+            )
+        except ValueError as e:  # bad category or fit option
+            raise HTTPException(422, str(e))
+        b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+        return {
+            "image": b64(res["image"]),
+            "mask": b64(res["mask"]),
+            "seed": res["seed"],
+            "model": res["model"],
+            "applied": res["applied"],
+            "duration_ms": int((time.monotonic() - start) * 1000),
+        }
+
+    def generate(
         self,
         person: bytes,
         cloth: bytes,
@@ -195,19 +336,40 @@ class Leffa:
         pose: dict | None = None,
         steps: int = 50,
         scale: float = 2.5,
-        seed: int = 42,
+        seed: int = GOOD_SEED,
+        extend: float | None = None,
+        fit: dict | None = None,
+        keep: bytes | None = None,
+        protect_hands: bool = True,
     ) -> dict:
-        """Returns {"image": png bytes, "mask": png bytes of the mask used}.
+        """Returns {"image": png bytes, "mask": png bytes of the mask used,
+        "applied": the fit options that changed the mask, "seed", "model"}.
 
         pose: MediaPipe output for the person photo, {"landmarks": [...33 points]},
         as written by garment_mask.py. Needs `mask` too.
+
+        extend: grow Leffa's upper-body mask this many torso lengths below the
+        hips (masks.extend_down). Default: LORA_EXTEND with a LoRA, else 0.
+
+        fit: {"length", "width", "tuck", "crop"} - see masks.FIT_OPTIONS. Only
+        upper-body try-ons with Leffa's own mask use it; a fit length replaces
+        `extend`. Options that could not apply are left out of "applied".
+
+        keep: PNG the size of the person photo, white where the photo must come
+        through untouched (a phone, a bag). Cut out of the mask and pasted back
+        from the original afterwards. protect_hands does the same for the hands
+        DensePose finds. Both are reported in "applied".
         """
         import io
 
         import numpy as np
+        import torch
         from leffa.transform import LeffaTransform
         from leffa_utils.utils import get_agnostic_mask_dc, get_agnostic_mask_hd, resize_and_center
         from PIL import Image, ImageOps
+
+        from modal_app import masks
+        from modal_app.preprocessing import NoPersonFound, crop_garment
 
         if garment not in ("upper_body", "lower_body", "dresses"):
             raise ValueError(f"unknown garment type: {garment}")
@@ -217,11 +379,16 @@ class Leffa:
             raise ValueError("viton_hd only supports upper_body; use dress_code")
         if pose is not None and mask is None:
             raise ValueError("pose needs a mask: pass our garment mask with it")
+        fit = masks.check_fit(fit)
+        applied = {}
 
         # Fit into 768x1024 without cropping: scale down, pad with white.
         person_img = Image.open(io.BytesIO(person))
         src = resize_and_center(person_img, W, H)
-        ref = resize_and_center(Image.open(io.BytesIO(cloth)), W, H)
+        cloth_img, cropped = crop_garment(Image.open(io.BytesIO(cloth)).convert("RGB"))
+        if cropped:
+            applied["garment"] = "cropped"
+        ref = resize_and_center(cloth_img, W, H)
         src_array = np.array(src)
 
         if mask is not None:
@@ -235,30 +402,68 @@ class Leffa:
             # Leffa's own agnostic mask, computed at half resolution like upstream.
             small = src.resize((W // 2, H // 2))
             parse, _ = self.parsing(small)
-            keypoints = self.openpose(small)
+            try:
+                keypoints = self.openpose(small)
+            except IndexError:  # Leffa's wrapper indexes the first body without checking
+                raise NoPersonFound() from None
             agnostic = get_agnostic_mask_hd if model == "viton_hd" else get_agnostic_mask_dc
-            m = agnostic(parse, keypoints, garment).resize((W, H))
+            m = agnostic(parse, keypoints, garment)
+            if garment == "upper_body":
+                if extend is None:
+                    extend = LORA_EXTEND if self.lora and model == "viton_hd" else 0.0
+                fixed = masks.upper_body(
+                    np.array(m) > 127, np.array(parse), keypoints["pose_keypoints_2d"], extend
+                )
+                fixed, fit_applied = masks.apply_fit(
+                    fixed, np.array(parse), keypoints["pose_keypoints_2d"], fit
+                )
+                applied.update(fit_applied)
+                m = Image.fromarray(fixed.astype(np.uint8) * 255)
+            m = m.resize((W, H))
+
+        # Regions to leave alone: hands (DensePose) and whatever the user painted.
+        iuv = self.densepose.predict_iuv(src_array) if protect_hands or model != "viton_hd" else None
+        kept = np.zeros((H, W), bool)
+        if protect_hands:
+            hands = masks.densepose_hands(iuv[:, :, 0])
+            if (hands & (np.array(m.convert("L")) > 127)).any():
+                kept |= hands
+                applied["protect"] = "hands"
+        if keep is not None:
+            # Same fit and padding trick as the mask above.
+            k = ImageOps.invert(ImageOps.exif_transpose(Image.open(io.BytesIO(keep))).convert("L"))
+            k = np.array(ImageOps.invert(resize_and_center(k, W, H).convert("L"))) > 127
+            if k.any():
+                kept |= k
+                applied["keep"] = f"{k.mean():.1%} of photo"
+        if kept.any():
+            m = Image.fromarray(masks.protect(np.array(m.convert("L")) > 127, kept).astype(np.uint8) * 255)
 
         # DensePose conditioning; the two checkpoints were trained on different encodings.
         if model == "viton_hd":
             dp = self.densepose.predict_seg(src_array)[:, :, ::-1]
         else:
-            iuv = self.densepose.predict_iuv(src_array)
             dp = np.concatenate([iuv[:, :, 0:1]] * 3, axis=-1)
 
         data = LeffaTransform()(
             {"src_image": [src], "ref_image": [ref], "mask": [m], "densepose": [Image.fromarray(dp)]}
         )
+        # Leffa seeds only the sampler's per-step noise; the starting noise comes
+        # from torch's global generator, so seed that too or runs don't repeat.
+        torch.manual_seed(seed)
         out = self.inference[model](
             data, num_inference_steps=steps, guidance_scale=scale, seed=seed
         )["generated_image"][0]
+        if kept.any():
+            gen = np.array(out.convert("RGB").resize((W, H)))
+            out = Image.fromarray(masks.paste_back(gen, np.array(src.convert("RGB")), kept))
 
         def png(img):
             buf = io.BytesIO()
             img.save(buf, "PNG")
             return buf.getvalue()
 
-        return {"image": png(out), "mask": png(m)}
+        return {"image": png(out), "mask": png(m), "applied": applied, "seed": seed, "model": model}
 
 
 @app.local_entrypoint()
@@ -270,12 +475,17 @@ def main(
     mask: str = "",
     pose: str = "",
     steps: int = 50,
+    lora: str = "",
+    fit: str = "",
+    seed: int = GOOD_SEED,
+    keep: str = "",
+    protect_hands: bool = True,
     out: str = "result_leffa.png",
 ):
     import json
 
     r = lambda f: open(f, "rb").read()  # noqa: E731
-    res = Leffa().run.remote(
+    res = Leffa(lora=lora).run.remote(
         r(person),
         r(cloth),
         garment=garment,
@@ -283,7 +493,11 @@ def main(
         mask=r(mask) if mask else None,
         pose=json.load(open(pose)) if pose else None,
         steps=steps,
+        fit=dict(kv.split("=") for kv in fit.split(",")) if fit else None,
+        seed=seed,
+        keep=r(keep) if keep else None,
+        protect_hands=protect_hands,
     )
     open(out, "wb").write(res["image"])
     open(out.replace(".png", "_mask.png"), "wb").write(res["mask"])
-    print(f"saved {out} (+ _mask.png)")
+    print(f"saved {out} (+ _mask.png), fit applied: {res['applied'] or 'none'}")
