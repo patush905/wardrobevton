@@ -14,8 +14,10 @@ waiting for them.
     modal run --detach -m eval.ft_eval::run --split val --lora colour-aug/step_7500 --spawn
     # seed noise: 20+20 pairs of the split, seeds 1 (a repeat), 2 and 4
     modal run --detach -m eval.ft_eval::noise --split val
-    # score every new checkpoint of these runs until they finish
-    modal run --detach -m eval.ft_eval::start_watch --runs colour-aug,colour-gentle,colour-real
+    # score every new checkpoint of these runs until they finish; end the
+    # --early-stop runs when one is clearly worse than no LoRA (see watch)
+    modal run --detach -m eval.ft_eval::start_watch --runs colour-aug,colour-gentle,colour-real \\
+        --early-stop colour-gentle,colour-real
     # the tables (local, no GPU)
     python -m eval.ft_report --split val
 
@@ -76,6 +78,7 @@ metrics_image = (
 )
 watch_image = (
     modal.Image.debian_slim(python_version="3.10")
+    .pip_install("numpy==1.26.4", "scipy")
     .add_local_python_source("modal_app", "eval")
     .add_local_dir("eval/splits", SPLITS)
 )
@@ -337,18 +340,64 @@ def evaluate(
 
 @app.function(image=watch_image, volumes={"/weights": weights, OUT: out}, timeout=24 * 3600)
 def watch(runs: list[str], split: str = "val", kinds: str = "fp,viton", hours: float = 14.0,
-          max_evals: int = 20, poll: int = 180) -> list[str]:
+          max_evals: int = 20, poll: int = 180, early_stop: list[str] | None = None) -> list[str]:
     """Start `evaluate` for every step_<N> checkpoint of `runs` that has no
     metrics.json yet, until every run has logged "done" and been scored, or
     `hours` have passed, or `max_evals` evaluations have been started (the
-    bound on what this can spend)."""
+    bound on what this can spend).
+
+    Early stopping (EARLY_STOP_RULE): a run whose 2nd or later checkpoint is
+    worse than the baseline on both colour_de and ssim, each with the 95% CI
+    of the paired difference excluding zero, gets a verdict file,
+    <split>/_early_stop/<run>.json. If the run is in `early_stop` its name
+    is also put in the wardrobe-ft-stop Dict, which train_lora.py reads
+    every 250 steps: the run saves a last checkpoint and ends (that
+    checkpoint is not scored). A run not in `early_stop` (one started
+    before train_lora.py read the Dict) only gets the verdict file."""
     import json
     import os
     import time
 
+    from eval import ft_report
+
     deadline = time.time() + hours * 3600
     calls: dict[str, tuple] = {}  # tag -> (function call, attempts)
     started: list[str] = []
+    stopped: dict[str, dict] = {}  # run -> verdict
+    flags = modal.Dict.from_name("wardrobe-ft-stop", create_if_missing=True)
+
+    def rows_at(tag: str) -> dict | None:
+        path = f"{OUT}/{split}/{tag}/metrics.json"
+        if not os.path.exists(path):
+            return None
+        return {(r["kind"], str(r["n"])): r for r in json.load(open(path))["rows"]}
+
+    def judge(run: str, steps: list[int]) -> None:
+        """Apply the early-stopping rule to the run's 2nd and later scored checkpoints."""
+        base = rows_at("base")
+        if base is None or run in stopped:
+            return
+        for step in steps[1:]:
+            arm = rows_at(tag_of(f"{run}/step_{step}"))
+            if arm is None:
+                continue
+            de, ssim = ft_report.compare(base, arm, "colour_de"), ft_report.compare(base, arm, "ssim")
+            if de and ssim and de["ci"][0] > 0 and ssim["ci"][1] < 0:
+                reason = (f"step {step} worse than no LoRA on val: colour dE {de['diff']:+.1f} "
+                          f"[{de['ci'][0]:+.1f}, {de['ci'][1]:+.1f}], SSIM {ssim['diff']:+.3f} "
+                          f"[{ssim['ci'][0]:+.3f}, {ssim['ci'][1]:+.3f}]")
+                acted = run in (early_stop or [])
+                stopped[run] = {"run": run, "step": step, "reason": reason, "stop_requested": acted,
+                                "colour_de": de, "ssim": ssim,
+                                "time": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())}
+                os.makedirs(f"{OUT}/{split}/_early_stop", exist_ok=True)
+                with open(f"{OUT}/{split}/_early_stop/{run}.json", "w") as f:
+                    json.dump(stopped[run], f, indent=1)
+                out.commit()
+                if acted:
+                    flags[run] = reason
+                print(f"EARLY STOP {run}: {reason}" + ("" if acted else "  (verdict only: not stopped)"), flush=True)
+                return
 
     def finished(run: str) -> bool:
         path = f"{LORA_DIR}/{run}/log.jsonl"
@@ -367,11 +416,14 @@ def watch(runs: list[str], split: str = "val", kinds: str = "fp,viton", hours: f
                 int(name[5:]) for name in (os.listdir(d) if os.path.isdir(d) else [])
                 if name.startswith("step_") and os.path.exists(f"{d}/{name}/lora.safetensors")
             )
+            judge(run, steps)
             for step in steps:
                 lora = f"{run}/step_{step}"
                 tag = tag_of(lora)
                 if os.path.exists(f"{OUT}/{split}/{tag}/metrics.json"):
                     continue
+                if stopped.get(run, {}).get("stop_requested") and step > stopped[run]["step"] and tag not in calls:
+                    continue  # the run is being stopped: its later checkpoints are not scored
                 waiting = True
                 call, attempts = calls.get(tag, (None, 0))
                 if call is not None:
@@ -429,9 +481,13 @@ def noise(lora: str = "", split: str = "val", kinds: str = "fp,viton"):
 
 
 @app.local_entrypoint()
-def start_watch(runs: str, split: str = "val", kinds: str = "fp,viton", hours: float = 14.0, max_evals: int = 20):
-    call = watch.spawn(runs.split(","), split=split, kinds=kinds, hours=hours, max_evals=max_evals)
-    print(f"watching {runs}: {call.object_id}")
+def start_watch(runs: str, split: str = "val", kinds: str = "fp,viton", hours: float = 14.0, max_evals: int = 20,
+                early_stop: str = ""):
+    """--early-stop: the runs (comma-separated) to end when the early-stopping
+    rule fires; the others only get the verdict file."""
+    call = watch.spawn(runs.split(","), split=split, kinds=kinds, hours=hours, max_evals=max_evals,
+                       early_stop=[r for r in early_stop.split(",") if r])
+    print(f"watching {runs} (early stop: {early_stop or 'verdict only'}): {call.object_id}")
 
 
 @app.function(image=gpu_image, volumes={"/data": data, OUT: out}, cpu=4, memory=8192, timeout=1800)

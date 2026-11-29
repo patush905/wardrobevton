@@ -73,16 +73,15 @@ def pull(split: str, tags: list[str] | None = None, refresh: bool = False) -> li
 
 def pull_images(split: str, tags: list[str]) -> None:
     """Results of `tags` and the inputs, for the A/B page and for looking."""
-    vol = volume()
+    import subprocess
+    import sys
+
+    # The CLI downloads a folder in parallel; file by file through the API is slow.
+    modal = str(Path(sys.executable).parent / "modal")
+    (LOCAL / split).mkdir(parents=True, exist_ok=True)
     for tag in ["_inputs", *tags]:
-        for e in vol.listdir(f"{split}/{tag}", recursive=True):
-            if not e.path.endswith((".jpg", ".png")):
-                continue
-            dst = LOCAL / e.path
-            if dst.exists():
-                continue
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(b"".join(vol.read_file(e.path)))
+        subprocess.run([modal, "volume", "get", "--force", VOLUME, f"{split}/{tag}", str(LOCAL / split)],
+                       check=True, capture_output=True)
         print(f"pulled {split}/{tag}")
 
 
@@ -252,6 +251,18 @@ def main(argv: list[str] | None = None) -> int:
                 order = np.argsort(y - x)
                 show = lambda idx: " ".join(f"#{keys[i][1]}:{y[i] - x[i]:+.2f}" for i in idx)  # noqa: E731
                 print(f"      lowest diff: {show(order[:8])}\n      highest diff: {show(order[::-1][:8])}")
+
+    if not args.no_pull:
+        # Early-stopping verdicts written by the watcher (eval/ft_eval.py::watch).
+        try:
+            vol = volume()
+            for e in vol.listdir(f"{args.split}/_early_stop"):
+                v = json.loads(b"".join(vol.read_file(e.path)))
+                report.setdefault("early_stop", {})[v["run"]] = v
+                print(f"\nEARLY STOP {v['run']}: {v['reason']}  "
+                      f"({'stop requested' if v['stop_requested'] else 'verdict only, run not stopped'}, {v['time']})")
+        except Exception:
+            pass  # no verdicts yet
 
     if args.noise:
         print(f"\nseed noise ({args.baseline.split('@')[0]}, colour correction off)")

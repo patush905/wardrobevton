@@ -148,7 +148,7 @@ would see.
 
 ## Automatic checkpoint evaluation
 
-    modal run --detach -m eval.ft_eval::start_watch --runs colour-aug,colour-gentle,colour-real --hours 10 --max-evals 18
+    modal run --detach -m eval.ft_eval::start_watch --runs colour-aug,colour-gentle,colour-real --early-stop colour-gentle,colour-real --hours 9 --max-evals 17
 
 `watch` (a CPU function in a detached app) looks at
 `tryon-weights:leffa/lora/<run>/` every 3 minutes and starts `evaluate` on
@@ -156,6 +156,13 @@ the val split for every `step_<N>` that has no result yet - each on its own
 L40S, so three runs' checkpoints do not queue. It stops when every run has
 logged "done" and been scored, after `--hours`, or after `--max-evals`
 evaluations (the spending cap). A failed evaluation is tried once more.
+
+Early stopping: when a run's 2nd or later checkpoint is worse than no LoRA
+on both `colour_de` and `ssim`, each 95% interval excluding zero, the watcher
+writes `wardrobe-ft-eval:/val/_early_stop/<run>.json` and - for the runs in
+`--early-stop` - asks the run to end through the Modal Dict
+`wardrobe-ft-stop` (the trainer looks every 250 steps). Runs not listed only
+get the verdict. Details and the stops so far: `docs/finetune.md`.
 
 Results: `wardrobe-ft-eval:/val/<tag>/metrics.json` (+ the images), where
 `<tag>` is `base` or `<run>__step_<N>`. `python -m eval.ft_report --split
@@ -166,4 +173,43 @@ By hand: `modal run --detach -m eval.ft_eval::run --split val --lora <run>/step_
 
 ## Results
 
-(filled in as they arrive; the run log is in `docs/finetune.md`)
+Checkpoint tables: `docs/finetune.md`. What does not change with the runs:
+
+### Baseline on val (no LoRA, colour correction off, seed 1; 29 Nov, commit 12afcdc pipeline)
+
+| | colour dE | group dE | group ab | dino_sim | SSIM | LPIPS |
+|---|---|---|---|---|---|---|
+| mean | 13.2 | 5.0 | 4.5 | 0.422 | 0.853 | 0.100 |
+| median | 7.3 | 3.9 | | | | |
+
+16% of the 69 Fashionpedia pairs are over 20 delta E. No pair failed.
+
+### Noise floor measured (val, no LoRA, 20 + 20 pairs, seeds 1 / 2 / 4)
+
+| metric | per-pair SD between two seeds | 95% band for a mean difference on all of val | same seed run twice, largest per-pair gap |
+|---|---|---|---|
+| colour dE | 1.7 | +-0.4 | 0.4 |
+| group dE | 2.6 | +-0.6 | 7.4 |
+| group ab | 1.9 | +-0.4 | 8.9 |
+| dino_sim | 0.029 | +-0.007 | 0.010 |
+| SSIM | 0.021 | +-0.004 | 0.001 |
+| LPIPS | 0.016 | +-0.003 | 0.001 |
+
+- The seed moves the val mean by far less than a checkpoint does (checkpoint
+  1: +2.8 dE, -0.020 SSIM, +0.023 LPIPS), so one seed is enough to rank
+  checkpoints; a mean difference inside the band is not a difference.
+- One seed does not repeat exactly on the GPU. For colour dE, SSIM and LPIPS
+  the gap is negligible. For the group metrics a single pair can jump by 7-9
+  between two identical runs (the colour grouping of the result flips), so
+  `group_de` / `group_ab` are trusted as means over the split only, never
+  per pair.
+
+### How far to trust dino_sim
+
+`modal run -m eval.ft_eval::check_dino --split val --tag base`: each of the
+69 baseline results against all 69 garments. The result's own garment is the
+most similar one for 42% of results (chance: 1.4%), mean rank 8.9 of 69, AUC
+of own-vs-other 0.75 (own 0.42, other 0.28 on average). So it does see the
+garment, coarsely - the repainted area also holds arms and background. It is
+reported as a secondary signal and would only count as evidence of harm if
+it moved by clearly more than its band (+-0.007).

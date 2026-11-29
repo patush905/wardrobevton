@@ -34,6 +34,11 @@ keep classifier-free guidance working.
     validation numbers in the log are the EMA's, with the raw weights' as
     val_*_raw. The average starts with a short window (decay (1+n)/(10+n)
     until that reaches DECAY).
+--gpu TYPE: the GPU for this launch (default L40S), e.g. --gpu H100. The same
+    --name on another GPU resumes from resume.pt.
+Early stop: a run whose name is put in the Modal Dict wardrobe-ft-stop
+    (eval/ft_eval.py's watcher does this) saves a checkpoint and ends at its
+    next multiple of 250 steps.
 All three default to off, which is the colour-aug run's behaviour. Round 1
 (docs/finetune.md) varies them:
 
@@ -90,6 +95,10 @@ from modal_app.lora import add_lora, lora_state
 app = modal.App("wardrobe-leffa-lora")
 
 data = modal.Volume.from_name("wardrobe-data")
+# Early stopping: {run name: reason}. Whoever judges the checkpoints (the
+# watcher in eval/ft_eval.py) puts the run's name here; the run looks every
+# 250 steps and, if named, saves a last checkpoint and ends.
+stop_flags = modal.Dict.from_name("wardrobe-ft-stop", create_if_missing=True)
 
 VITON = "/data/viton-hd/zalando-hd-resized"
 
@@ -465,6 +474,14 @@ def train(
                 running, coloured, waited = 0.0, 0.0, 0.0
             if max_hours and spent + elapsed > max_hours * 3600:
                 stop = f"--max-hours {max_hours} reached"
+            if step % 250 == 0 and not stop:
+                try:
+                    asked = stop_flags.get(name)
+                except Exception as e:  # never lose a run to the flag store
+                    print(f"stop flag not read: {e!r}", flush=True)
+                    asked = None
+                if asked:
+                    stop = f"early stop: {asked}"
             if step % save_every == 0 or step == steps or stop:
                 v = validate_all()
                 log(step=step, **v)
@@ -495,6 +512,7 @@ def main(
     warmup: int = 0,
     ema: float = 0.0,
     colour_style: str = "full",
+    gpu: str = "L40S",
     spawn: bool = False,
 ):
     """--spawn (with `modal run --detach`): start the run and return at once.
@@ -503,11 +521,18 @@ def main(
     args = dict(steps=steps, batch=batch, lr=lr, rank=rank, colour_aug=colour_aug,
                 extend_prob=extend_prob, save_every=save_every, max_hours=max_hours,
                 warmup=warmup, ema=ema, colour_style=colour_style)
+    # --gpu: the GPU type for this launch (L40S unless said). A run moved to
+    # another GPU resumes from resume.pt like any restart.
+    fn = train if gpu == "L40S" else train.with_options(gpu=gpu)
+    try:
+        stop_flags.pop(name)  # a stop request left over from an earlier launch
+    except KeyError:
+        pass
     if spawn:
-        call = train.spawn(name, **args)
-        print(f"started {name}: function call {call.object_id}. Watch with `modal app logs <app id>`")
+        call = fn.spawn(name, **args)
+        print(f"started {name} on {gpu}: function call {call.object_id}. Watch with `modal app logs <app id>`")
     else:
-        train.remote(name, **args)
+        fn.remote(name, **args)
 
 
 @app.function(image=image, volumes={"/data": data}, cpu=4, timeout=900)
