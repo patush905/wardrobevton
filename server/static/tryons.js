@@ -7,7 +7,7 @@
     DELETE /api/tryons/{id}
 */
 import {
-  $, h, icon, api, boot, toast, timeAgo, expiryGuard, confirmDialog, CATEGORY_LABEL,
+  $, h, icon, api, boot, toast, timeAgo, expiryGuard, confirmDialog, CATEGORY_LABEL, modelLabel,
   isActive, pollTryon, failureSentence, statusPill, openLightbox,
 } from "/static/common.js";
 
@@ -125,16 +125,15 @@ function card(t) {
   return h("article", { class: `tile history-tile ${t.status.toLowerCase()}`, "data-id": t.id },
     h("button", { type: "button", class: "tile-open", "aria-label": `${verb} ${name}, ${timeAgo(t.created_at)}`, onclick: () => open(t) },
       h("span", { class: "tile-img well garment" },
-        icon("hanger", "hanger"),
         guard(h("img", { src: t.garment_image_url, alt: "", loading: "lazy" })),
-        t.status === "COMPLETED" && h("span", { class: "view" }, icon("expand"), "View result"))),
+        t.status === "COMPLETED" && h("span", { class: "view" }, "View result"))),
     h("div", { class: "tile-meta" },
       h("div", { class: "tile-row" },
         h("span", { class: "tile-name" }, name),
         h("button", { type: "button", class: "icon-btn small danger", "aria-label": `Delete the try-on of ${name}`, onclick: () => askDelete(t) }, icon("trash"))),
       h("div", { class: "tile-row" },
         statusPill(t),
-        h("span", { class: "tile-cat" }, timeAgo(t.created_at))),
+        h("span", { class: "tile-sub" }, [timeAgo(t.created_at), modelLabel(t.model)].filter(Boolean).join(" · "))),
       isActive(t) && h("div", { class: "progress slim" },
         h("div", { class: "bar" }),
         h("span", { class: "elapsed" }, `${Math.round(t.elapsed_s || 0)} s`)),
@@ -157,10 +156,9 @@ function render() {
   box.setAttribute("aria-busy", "false");
   if (!tryons.length) {
     box.replaceChildren(h("div", { class: "empty" },
-      icon("spark", "big"),
       h("h2", null, "No try-ons yet"),
       h("p", { class: "muted" }, "Pick something from your catalog and try it on. Every result is saved here."),
-      h("a", { class: "btn primary", href: "/catalog" }, "Go to the catalog", icon("arrow"))));
+      h("a", { class: "btn primary", href: "/catalog" }, "Go to the catalog")));
     return;
   }
   const list = tryons.filter(FILTERS[filter]);

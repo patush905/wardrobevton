@@ -31,9 +31,9 @@ async function load() {
 function card(a) {
   const when = timeAgo(a.created_at);
   return h("article", { class: `photo-card${a.is_current ? " current" : ""}` },
-    h("div", { class: "photo-img well person" },
+    h("div", { class: "photo-img well" },
       guard(h("img", { src: a.image_url, alt: a.is_current ? "Your current photo" : `Photo added ${when}`, loading: "lazy" })),
-      a.is_current && h("span", { class: "badge solid" }, icon("check"), "Current")),
+      a.is_current && h("span", { class: "badge" }, "Current")),
     h("div", { class: "photo-foot" },
       h("span", { class: "muted small" }, `Added ${when}`),
       h("div", { class: "actions" },
@@ -52,10 +52,9 @@ function render() {
   $("photos-count").textContent = avatars.length ? String(avatars.length) : "";
   if (!avatars.length) {
     box.replaceChildren(h("div", { class: "empty" },
-      icon("user", "big"),
       h("h2", null, "No photos yet"),
       h("p", { class: "muted" }, "Add one photo of yourself and you can try on everything in your catalog."),
-      h("button", { type: "button", class: "btn primary", onclick: () => $("photo").click() }, icon("plus"), "Add your first photo")));
+      h("button", { type: "button", class: "btn primary", onclick: () => $("photo").click() }, "Add your first photo")));
     return;
   }
   box.replaceChildren(...avatars.map(card));

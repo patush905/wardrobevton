@@ -181,6 +181,10 @@ export async function api(method, path, opts = {}) {
 
 let configPromise = null;
 
+// Try-on model ids -> names; filled in from /api/config, with these as the fallback.
+const MODEL_LABELS = { leffa: "Leffa", fashn: "FASHN v1.5" };
+export const modelLabel = (id) => (id ? MODEL_LABELS[id] || id : "");
+
 // {auth: "supabase" | "dev", supabase_url, supabase_anon_key}, or null if the
 // server could not be asked.
 export function getConfig() {
@@ -189,6 +193,10 @@ export function getConfig() {
       .then(async (res) => {
         logRequest("GET", "/api/config", res.status);
         return res.ok ? res.json() : null;
+      })
+      .then((config) => {
+        for (const m of (config && config.models) || []) MODEL_LABELS[m.id] = m.label;
+        return config;
       })
       .catch(() => null);
   }
@@ -454,7 +462,7 @@ export function tryonDetails(t) {
     ["Mask changes", t.status === "COMPLETED" ? applied || "none (Leffa's own mask)" : applied],
     ["Fit asked for", fit],
     ["Seed", t.seed],
-    ["Model", t.model_version],
+    ["Model", t.model ? `${modelLabel(t.model)}${t.model_version ? ` (${t.model_version})` : ""}` : t.model_version],
     ["GPU time", t.duration_ms != null ? `${(t.duration_ms / 1000).toFixed(1)} s` : null],
     ["Total wait", t.elapsed_s != null ? `${Math.round(t.elapsed_s * 10) / 10} s` : null],
     ["Error code", t.error_code],
@@ -564,7 +572,8 @@ export function openLightbox(tryon, opts = {}) {
     const details = tryonDetails(t);
     details.open = detailsOpen;
     side.replaceChildren(
-      h("div", { class: "lb-status" }, statusPill(t), h("span", { class: "muted small" }, timeAgo(t.created_at))),
+      h("div", { class: "lb-status" }, statusPill(t),
+        h("span", { class: "muted small" }, [timeAgo(t.created_at), modelLabel(t.model)].filter(Boolean).join(" · "))),
       h("div", { class: "lb-inputs" },
         h("figure", null,
           h("div", { class: "well garment" }, guard(h("img", { src: t.garment_image_url, alt: "The garment", loading: "lazy" }))),
@@ -574,11 +583,11 @@ export function openLightbox(tryon, opts = {}) {
           h("figcaption", null, "Your photo"))),
       h("div", { class: "actions" },
         t.status === "COMPLETED" && t.result_url &&
-          h("a", { class: "btn small", href: t.result_url, target: "_blank", rel: "noopener" }, icon("expand"), "Open full size"),
+          h("a", { class: "btn small", href: t.result_url, target: "_blank", rel: "noopener" }, "Open full size"),
         opts.catalogLink &&
-          h("a", { class: "btn small", href: `/catalog?garment=${encodeURIComponent(t.garment_id)}` }, icon("grid"), "Open in catalog"),
+          h("a", { class: "btn small", href: `/catalog?garment=${encodeURIComponent(t.garment_id)}` }, "Open in catalog"),
         opts.onDelete &&
-          h("button", { type: "button", class: "btn small danger-ghost", onclick: remove }, icon("trash"), "Delete")),
+          h("button", { type: "button", class: "btn small danger-ghost", onclick: remove }, "Delete")),
       details);
   }
 

@@ -12,8 +12,8 @@
     GET    /api/tryons/{id}              every 2 s until COMPLETED or FAILED
 */
 import {
-  $, h, icon, api, boot, toast, timeAgo, expiryGuard, wirePicker, smallGarmentWarning,
-  CATEGORY_LABEL, isActive, pollTryon, failureSentence, WAIT_NOTE, tryonDetails, openLightbox,
+  $, h, api, boot, toast, timeAgo, expiryGuard, wirePicker, smallGarmentWarning, getConfig, modelLabel,
+  CATEGORIES, CATEGORY_LABEL, isActive, pollTryon, failureSentence, WAIT_NOTE, tryonDetails, openLightbox,
 } from "/static/common.js";
 
 const state = {
@@ -26,13 +26,15 @@ const state = {
   shown: null,        // the Tryon in the progress / result area
   startingFor: null,  // garment id whose POST /api/tryons is in flight
   seq: 0,             // bumps on every selection, to drop stale answers
+  models: [],         // [{id, label}] from /api/config, default first
+  model: null,        // the chosen model id
 };
 const polls = new Map(); // tryon id -> stop()
 let lightbox = null;
 
 const form = $("item");
 const guard = expiryGuard(() => refreshAll());
-for (const id of ["item-img", "result-img", "look-img", "item-avatar", "photo-chip-img"]) guard($(id));
+for (const id of ["item-img", "result-img", "item-avatar"]) guard($(id));
 const sheet = window.matchMedia("(max-width: 959px)");
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -97,21 +99,41 @@ async function refreshAll() {
 
 function renderTabs() {
   const all = state.garments || [];
+  const counts = { all: all.length };
+  for (const [value] of CATEGORIES) counts[value] = all.filter((g) => g.category === value).length;
+  // A tab for a category with nothing in it is just noise; with a single
+  // category there is nothing to filter, so the whole bar goes.
+  const kinds = CATEGORIES.filter(([value]) => counts[value] > 0).length;
+  if (state.garments && state.tab !== "all" && !counts[state.tab]) state.tab = "all";
+  $("tabs").hidden = !state.garments || kinds < 2;
   for (const tab of $("tabs").querySelectorAll("[role=tab]")) {
     const key = tab.dataset.tab;
     const on = key === state.tab;
     tab.setAttribute("aria-selected", String(on));
     tab.tabIndex = on ? 0 : -1;
-    const n = key === "all" ? all.length : all.filter((g) => g.category === key).length;
-    tab.querySelector(".count").textContent = state.garments ? String(n) : "";
+    tab.hidden = key !== "all" && !counts[key];
+    tab.querySelector(".count").textContent = state.garments ? String(counts[key]) : "";
   }
 }
 
-function badge(count) {
-  return h("span", { class: "badge", hidden: count === 0, title: plural(count, "saved try-on", "saved try-ons") },
-    icon("spark"),
-    h("span", null, String(count)),
-    h("span", { class: "sr-only" }, count === 1 ? " saved try-on" : " saved try-ons"));
+// Words that already say what a garment is, so the category isn't repeated under the name.
+const SAYS_CATEGORY = {
+  upper_body: /\b(tops?|tees?|t-?shirts?|shirts?|blouses?|sweaters?|jumpers?|cardigans?|hoodies?|sweatshirts?|jackets?|coats?|blazers?|vests?|tanks?)\b/i,
+  lower_body: /\b(bottoms?|pants?|trousers?|jeans?|shorts?|skirts?|leggings?|chinos?|joggers?)\b/i,
+  dresses: /\b(dress(es)?|gowns?|jumpsuits?|rompers?)\b/i,
+};
+
+// "2 try-ons", nothing at all for 0.
+const countText = (n) => (n > 0 ? plural(n, "try-on", "try-ons") : "");
+
+function subText(g) {
+  const parts = [];
+  if (state.tab === "all" && CATEGORY_LABEL[g.category] && !SAYS_CATEGORY[g.category].test(g.name)) {
+    parts.push(CATEGORY_LABEL[g.category]);
+  }
+  const n = countText(g.tryon_count || 0);
+  if (n) parts.push(n);
+  return parts.join(" · ");
 }
 
 function tile(g) {
@@ -121,20 +143,10 @@ function tile(g) {
     onclick: () => select(g.id),
   },
     h("span", { class: "tile-img well garment" },
-      icon("hanger", "hanger"),
-      guard(h("img", { src: g.image_url, alt: "", loading: "lazy" })),
-      badge(g.tryon_count || 0)),
+      guard(h("img", { src: g.image_url, alt: "", loading: "lazy" }))),
     h("span", { class: "tile-meta" },
-      h("span", { class: "tile-name" }, g.name),
-      h("span", { class: "tile-cat" }, CATEGORY_LABEL[g.category] || "")));
-}
-
-function addTile() {
-  return h("button", { type: "button", class: "tile add-tile", onclick: openAdd },
-    h("span", { class: "tile-img" }, icon("hanger", "hanger"), icon("plus", "big")),
-    h("span", { class: "tile-meta" },
-      h("span", { class: "tile-name" }, "Add garment"),
-      h("span", { class: "tile-cat" }, "Upload a photo")));
+      h("span", { class: "tile-name", title: g.name }, g.name),
+      h("span", { class: "tile-sub" }, subText(g))));
 }
 
 function renderGrid() {
@@ -148,18 +160,12 @@ function renderGrid() {
 
   if (!all.length) {
     grid.replaceChildren(h("div", { class: "empty" },
-      icon("hanger", "hanger-big"),
       h("h2", null, "Your wardrobe is empty"),
-      h("p", { class: "muted" }, "Hang up your first garment. Add photos of clothes — yours, or ones you are thinking of buying — and try them on."),
-      h("button", { type: "button", class: "btn primary", onclick: openAdd }, icon("plus"), "Add your first garment")));
+      h("p", { class: "muted" }, "Add photos of clothes, yours or ones you are thinking of buying, and try them on."),
+      h("button", { type: "button", class: "btn primary", onclick: openAdd }, "Upload your first garment")));
     return;
   }
-  const nodes = [addTile(), ...list.map(tile)];
-  if (!list.length) {
-    const label = $("tabs").querySelector(`[data-tab="${state.tab}"]`).firstChild.textContent.trim().toLowerCase();
-    nodes.push(h("p", { class: "grid-note muted" }, `No ${label} in your catalog yet.`));
-  }
-  grid.replaceChildren(...nodes);
+  grid.replaceChildren(...list.map(tile));
 }
 
 function tileEl(id) {
@@ -174,7 +180,7 @@ function markSelected() {
 
 function updateBadge(g) {
   const el = tileEl(g.id);
-  if (el) el.querySelector(".badge").replaceWith(badge(g.tryon_count || 0));
+  if (el) el.querySelector(".tile-sub").textContent = subText(g);
 }
 
 function setTab(key) {
@@ -188,9 +194,6 @@ function setTab(key) {
 function renderAvatar(force) {
   const a = state.avatar;
   const none = state.avatarsLoaded && !a;
-  $("photo-chip").hidden = !a;
-  $("look-img").hidden = !a;
-  $("look-none").hidden = !none;
   $("no-photo").hidden = !none;
   $("with-photo").hidden = !a;
   $("keep-box").hidden = !a;
@@ -198,7 +201,7 @@ function renderAvatar(force) {
   $("need-photo").hidden = !none;
   $("need-photo-note").hidden = !none;
   if (!a) return;
-  for (const id of ["photo-chip-img", "look-img", "item-avatar"]) {
+  for (const id of ["item-avatar"]) {
     if (force || $(id).dataset.avatar !== a.id) {
       $(id).dataset.avatar = a.id;
       $(id).src = a.image_url;
@@ -306,12 +309,47 @@ function keepMask() {
 
 // --- The item panel ----------------------------------------------------------
 
-// Fit only applies to tops, so it is switched off for the other types.
+// Fit only applies to tops, and only the Leffa model reads it.
 function syncFit(g) {
   const top = g.category === "upper_body";
-  $("fit").disabled = !top;
-  $("fit-tag").textContent = top ? "tops only" : "tops only — off for this item";
-  if (!top) $("fit-box").open = false;
+  const leffa = state.model !== "fashn";
+  $("fit").disabled = !top || !leffa;
+  $("fit-tag").textContent = "";
+  const note = !leffa ? "Fit options apply to Leffa." : !top ? "Fit options apply to tops only." : "";
+  $("fit-note").textContent = note;
+  $("fit-note").hidden = !note;
+}
+
+// --- The model: which try-on model the next try-on runs on -------------------
+
+function renderModels() {
+  const row = $("model-row");
+  row.hidden = state.models.length < 2;
+  if (row.hidden) return;
+  $("model-seg").replaceChildren(...state.models.flatMap((m, i) => [
+    h("input", { type: "radio", name: "model", id: `model-${i}`, value: m.id, checked: m.id === state.model,
+      onchange: () => setModel(m.id) }),
+    h("label", { for: `model-${i}` }, m.label),
+  ]));
+}
+
+function setModel(id) {
+  state.model = id;
+  try { localStorage.setItem("tryon-model", id); } catch { /* private mode: it just isn't remembered */ }
+  const g = selected();
+  if (g) syncFit(g);
+}
+
+async function loadModels() {
+  const config = await getConfig();
+  state.models = (config && Array.isArray(config.models)) ? config.models : [];
+  let saved = null;
+  try { saved = localStorage.getItem("tryon-model"); } catch { saved = null; }
+  const ids = state.models.map((m) => m.id);
+  state.model = ids.includes(saved) ? saved : (config && config.default_model) || ids[0] || null;
+  renderModels();
+  const g = selected();
+  if (g) syncFit(g);
 }
 
 function resetDeleteConfirm() {
@@ -321,10 +359,8 @@ function resetDeleteConfirm() {
 
 function renderItem() {
   const g = selected();
-  $("panel-empty").hidden = Boolean(g);
   form.hidden = !g;
   if (!g) return;
-  $("item-title").textContent = g.name;
   $("item-img").src = g.image_url;
   $("item-img").alt = `${g.name}: the garment photo`;
   $("item-name").value = g.name;
@@ -360,6 +396,7 @@ function renderRun() {
   } else if (result.dataset.id !== t.id) {
     result.dataset.id = t.id;
     $("result-img").src = t.result_url;
+    $("result-model").textContent = t.model ? `Made with ${modelLabel(t.model)}` : "";
     $("result-details").replaceChildren(tryonDetails(t));
   }
 }
@@ -374,25 +411,29 @@ function renderStrip(loading = false) {
     return;
   }
   if (!items.length) {
-    strip.replaceChildren(h("p", { class: "muted small" }, "Nothing saved yet. Every finished try-on of this garment is kept here."));
+    strip.replaceChildren(h("p", { class: "muted small strip-empty" }, "No try-ons yet."));
     return;
   }
+  // The real result image; a plain skeleton only while a try-on is still running.
   strip.replaceChildren(...items.map((t) => isActive(t)
     ? h("div", { class: "thumb skeleton", role: "img", "aria-label": "Try-on in progress" })
     : h("button", {
-      type: "button", class: "thumb well person",
-      "aria-label": `Open the try-on from ${timeAgo(t.created_at)}`,
+      type: "button", class: "thumb well",
+      title: t.model ? `${timeAgo(t.created_at)} · ${modelLabel(t.model)}` : timeAgo(t.created_at),
+      "aria-label": `Open the try-on from ${timeAgo(t.created_at)}${t.model ? `, made with ${modelLabel(t.model)}` : ""}`,
       onclick: () => openTryon(t),
     }, guard(h("img", { src: t.result_url, alt: "", loading: "lazy" })))));
 }
 
 function openSheet() {
   $("panel").classList.add("open");
+  $("shop").classList.add("has-panel");
   document.body.classList.add("sheet-open");
 }
 
 function closeSheet() {
   $("panel").classList.remove("open");
+  $("shop").classList.remove("has-panel");
   document.body.classList.remove("sheet-open");
 }
 
@@ -457,7 +498,6 @@ async function patchGarment(fields) {
     renderTabs();
     renderGrid();
     if (state.selectedId !== g.id) return;
-    $("item-title").textContent = g.name;
     $("item-name").value = g.name;
     syncFit(g);
     $("item-saved").textContent = "Saved.";
@@ -597,7 +637,8 @@ async function tryOn(seed) {
   if (state.avatar) body.set("avatar_id", state.avatar.id);
   body.set("seed", String(seed));
   body.set("protect_hands", $("protect-hands").checked ? "true" : "false");
-  if (g.category === "upper_body") {
+  if (state.model) body.set("model", state.model);
+  if (g.category === "upper_body" && state.model !== "fashn") {
     // Not form.elements[name]: "length" there is the number of fields.
     for (const name of ["length", "width", "tuck", "crop"]) {
       body.set(name, form.querySelector(`input[name="${name}"]:checked`).value);
@@ -630,7 +671,7 @@ async function tryOn(seed) {
   const t = {
     id: accepted.id, status: accepted.status || "QUEUED", garment_id: g.id, category: g.category,
     garment_image_url: g.image_url, person_image_url: state.avatar ? state.avatar.image_url : "",
-    result_url: null, mask_url: null, seed, elapsed_s: 0, created_at: new Date().toISOString(),
+    result_url: null, mask_url: null, model: null, seed, elapsed_s: 0, created_at: new Date().toISOString(),
   };
   state.tryons.unshift(t);
   state.shown = t;
@@ -818,7 +859,7 @@ $("tabs").addEventListener("click", (e) => {
 });
 $("tabs").addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  const tabs = [...$("tabs").querySelectorAll("[role=tab]")];
+  const tabs = [...$("tabs").querySelectorAll("[role=tab]")].filter((tab) => !tab.hidden);
   const at = tabs.findIndex((tab) => tab.dataset.tab === state.tab);
   const to = tabs[(at + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
   setTab(to.dataset.tab);
@@ -847,7 +888,7 @@ sheet.addEventListener("change", () => {
 async function init() {
   await boot();
   const wanted = new URLSearchParams(location.search).get("garment");
-  await Promise.all([loadGarments(), loadAvatar()]);
+  await Promise.all([loadGarments(), loadAvatar(), loadModels()]);
   if (wanted && byId(wanted)) select(wanted);
 }
 

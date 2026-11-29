@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Catalog · AI Wardrobe{% endblock %}
 {% block content %}
-<div class="shop">
+<div class="shop" id="shop">
   <section class="shop-main" aria-labelledby="catalog-title">
     <div class="page-head">
       <div>
@@ -9,13 +9,7 @@
         <p class="muted" id="catalog-sub">Pick an item to try it on.</p>
       </div>
       <div class="head-actions">
-        <a href="/me" id="photo-chip" class="photo-chip" hidden>
-          <span class="chip-img"><img id="photo-chip-img" alt=""></span>
-          <span><b>Your photo</b><span class="muted">Change</span></span>
-        </a>
-        <button type="button" id="add-open" class="btn primary">
-          <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add garment
-        </button>
+        <button type="button" id="add-open" class="btn">Add garment</button>
       </div>
     </div>
 
@@ -27,34 +21,17 @@
     </div>
 
     <a href="/me" id="no-photo" class="callout" hidden>
-      <svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>
       <span><b>Add a photo of yourself</b><span class="muted">Try-ons are painted onto it, so you need one before you can try anything on.</span></span>
-      <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
     </a>
 
     <p id="catalog-error" class="error" role="alert" hidden></p>
-    <div class="wardrobe">
     <div id="grid" class="grid tiles" role="tabpanel" aria-label="Garments" aria-busy="true">
-      {% for _ in range(8) %}<div class="tile skeleton-tile" aria-hidden="true"><span class="tile-img skeleton"><svg class="icon hanger" aria-hidden="true"><use href="#i-hanger"/></svg></span><span class="skeleton line"></span></div>{% endfor %}
-    </div>
+      {% for _ in range(8) %}<div class="tile skeleton-tile" aria-hidden="true"><span class="tile-img skeleton"></span><span class="skeleton line"></span></div>{% endfor %}
     </div>
   </section>
 
   <div class="sheet-backdrop" id="sheet-backdrop"></div>
-  <aside id="panel" class="panel card" aria-label="Selected garment" tabindex="-1">
-    {# Nothing selected (desktop only: on a phone the panel is a sheet that is closed). #}
-    <div id="panel-empty" class="panel-empty">
-      <div class="look well person"><img id="look-img" alt="Your current photo" hidden>
-        <div id="look-none" class="look-none" hidden>
-          <svg class="icon big" aria-hidden="true"><use href="#i-user"/></svg>
-          <p><b>No photo of you yet</b></p>
-          <p class="muted small">Try-ons are painted onto a photo of you.</p>
-          <a href="/me" class="btn primary small">Add your photo</a>
-        </div>
-      </div>
-      <p class="panel-hint"><b>Pick an item from the catalog</b><span class="muted">It opens here, ready to try on with this photo.</span></p>
-    </div>
-
+  <aside id="panel" class="panel" aria-label="Selected garment" tabindex="-1">
     <form id="item" hidden novalidate>
       <header class="panel-head">
         <h2 id="item-title">Garment</h2>
@@ -64,99 +41,96 @@
       <div class="panel-scroll">
         <div class="hero well garment"><img id="item-img" alt=""></div>
 
-        <div class="field">
-          <label for="item-name">Name</label>
-          <input id="item-name" type="text" maxlength="80" autocomplete="off" enterkeyhint="done">
-        </div>
-        <div class="field">
-          <span class="label" id="item-cat-label">Category</span>
-          <div class="seg wide" role="radiogroup" aria-labelledby="item-cat-label">
-            <input type="radio" name="item-cat" id="ic-top" value="upper_body"><label for="ic-top">Top</label>
-            <input type="radio" name="item-cat" id="ic-bottom" value="lower_body"><label for="ic-bottom">Bottoms</label>
-            <input type="radio" name="item-cat" id="ic-dress" value="dresses"><label for="ic-dress">Dress</label>
-          </div>
+        <input id="item-name" class="name-input" type="text" maxlength="80" autocomplete="off" enterkeyhint="done" aria-label="Name">
+        <div class="seg wide" role="radiogroup" aria-label="Category">
+          <input type="radio" name="item-cat" id="ic-top" value="upper_body"><label for="ic-top">Top</label>
+          <input type="radio" name="item-cat" id="ic-bottom" value="lower_body"><label for="ic-bottom">Bottoms</label>
+          <input type="radio" name="item-cat" id="ic-dress" value="dresses"><label for="ic-dress">Dress</label>
         </div>
         <p id="item-saved" class="muted small status-line" role="status"></p>
 
-        <section class="tryon-box" aria-labelledby="tryon-h">
+        <section aria-labelledby="tryon-h">
           <h3 id="tryon-h" class="sr-only">Try on</h3>
           <div class="with-photo" id="with-photo">
+            <span class="muted">Try on with</span>
             <span class="chip-img"><img id="item-avatar" alt="Your current photo"></span>
-            <span class="grow"><b>On your photo</b><span class="muted small">The one marked current in My photos</span></span>
-            <a href="/me" class="btn small ghost">Change</a>
+            <span class="grow"></span>
+            <a href="/me">Change</a>
           </div>
 
-          <details class="opt" id="fit-box">
-            <summary>Fit options <span class="muted" id="fit-tag">tops only</span></summary>
-            <fieldset id="fit" class="opt-body">
-              <legend class="sr-only">Fit</legend>
-              <div class="row">
-                <span class="name">Length</span>
-                <div class="seg">
-                  <input type="radio" name="length" id="len-0" value="as_worn" checked><label for="len-0">Like my top</label>
-                  <input type="radio" name="length" id="len-1" value="longer"><label for="len-1">Longer</label>
-                  <input type="radio" name="length" id="len-2" value="long"><label for="len-2">Long</label>
-                </div>
-              </div>
-              <div class="row">
-                <span class="name">Width {{ experimental("width") }}</span>
-                <div class="seg">
-                  <input type="radio" name="width" id="w-0" value="regular" checked><label for="w-0">Regular</label>
-                  <input type="radio" name="width" id="w-1" value="fitted"><label for="w-1">Fitted</label>
-                  <input type="radio" name="width" id="w-2" value="loose"><label for="w-2">Loose</label>
-                </div>
-              </div>
-              <div class="row">
-                <span class="name">Tucked in {{ experimental("tuck") }}</span>
-                <div class="seg">
-                  <input type="radio" name="tuck" id="t-0" value="off" checked><label for="t-0">No</label>
-                  <input type="radio" name="tuck" id="t-1" value="on"><label for="t-1">Yes</label>
-                </div>
-              </div>
-              <div class="row">
-                <span class="name">Cropped {{ experimental("crop") }}</span>
-                <div class="seg">
-                  <input type="radio" name="crop" id="c-0" value="off" checked><label for="c-0">No</label>
-                  <input type="radio" name="crop" id="c-1" value="on"><label for="c-1">Yes</label>
-                </div>
-              </div>
-              <p class="muted small">Fit applies to tops only. Cropped overrides tucked, and either overrides length.
-                Tested on the eval set: Longer works. Width changes little. Tucked and Cropped leave a band of your
-                current top showing when it is longer than the new one.</p>
-            </fieldset>
-          </details>
+          <div class="row" id="model-row" hidden>
+            <span class="label" id="model-label">Model</span>
+            <div class="seg" id="model-seg" role="radiogroup" aria-labelledby="model-label"></div>
+          </div>
 
-          <details class="opt" id="keep-box">
-            <summary>Keep untouched <span class="muted" id="keep-tag"></span></summary>
+          <details class="opt" id="adv">
+            <summary>Advanced</summary>
             <div class="opt-body">
-              <label class="check"><input type="checkbox" id="protect-hands" checked> Protect my hands automatically</label>
-              <div id="keep-editor" hidden>
-                <p class="muted small">Paint over anything that must stay exactly as it is, like a phone or a bag.
-                  It is cut out of the repainted area and copied back from your photo.</p>
-                <div class="paint">
-                  <img id="keep-photo" alt="Your photo, for painting areas to keep">
-                  <canvas id="keep-canvas" aria-label="Paint areas to keep"></canvas>
-                </div>
-                <div class="row">
-                  <label class="name" for="brush">Brush</label>
-                  <input type="range" id="brush" min="1" max="12" value="4">
-                  <div class="seg">
-                    <input type="radio" name="tool" id="tool-paint" value="paint" checked><label for="tool-paint">Paint</label>
-                    <input type="radio" name="tool" id="tool-erase" value="erase"><label for="tool-erase">Erase</label>
+              <div class="opt-group" id="fit-box">
+                <span class="label">Fit <span class="muted" id="fit-tag"></span></span>
+                <fieldset id="fit">
+                  <legend class="sr-only">Fit</legend>
+                  <div class="row">
+                    <span class="name">Length</span>
+                    <div class="seg">
+                      <input type="radio" name="length" id="len-0" value="as_worn" checked><label for="len-0">As worn</label>
+                      <input type="radio" name="length" id="len-1" value="longer"><label for="len-1">Longer</label>
+                      <input type="radio" name="length" id="len-2" value="long"><label for="len-2">Long</label>
+                    </div>
                   </div>
-                  <button type="button" id="keep-clear" class="btn small">Clear</button>
-                </div>
+                  <div class="row">
+                    <span class="name">Width {{ experimental("width") }}</span>
+                    <div class="seg">
+                      <input type="radio" name="width" id="w-0" value="regular" checked><label for="w-0">Regular</label>
+                      <input type="radio" name="width" id="w-1" value="fitted"><label for="w-1">Fitted</label>
+                      <input type="radio" name="width" id="w-2" value="loose"><label for="w-2">Loose</label>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <span class="name">Tucked in {{ experimental("tuck") }}</span>
+                    <div class="seg">
+                      <input type="radio" name="tuck" id="t-0" value="off" checked><label for="t-0">No</label>
+                      <input type="radio" name="tuck" id="t-1" value="on"><label for="t-1">Yes</label>
+                    </div>
+                  </div>
+                  <div class="row">
+                    <span class="name">Cropped {{ experimental("crop") }}</span>
+                    <div class="seg">
+                      <input type="radio" name="crop" id="c-0" value="off" checked><label for="c-0">No</label>
+                      <input type="radio" name="crop" id="c-1" value="on"><label for="c-1">Yes</label>
+                    </div>
+                  </div>
+                </fieldset>
+                <p id="fit-note" class="muted small" hidden></p>
               </div>
-              <p id="keep-unavailable" class="muted small" hidden>Your photo couldn't be shown, so painting is off. Hands are still protected.</p>
+
+              <div class="opt-group" id="keep-box">
+                <span class="label">Preserve areas <span class="muted" id="keep-tag"></span></span>
+                <p class="muted small">Mark anything that must stay exactly as in your photo, such as a phone, a bag or hair over the shoulder.</p>
+                <label class="check"><input type="checkbox" id="protect-hands" checked> Preserve my hands</label>
+                <div id="keep-editor" hidden>
+                  <div class="paint">
+                    <img id="keep-photo" alt="Your photo, for marking areas to preserve">
+                    <canvas id="keep-canvas" aria-label="Paint the areas to preserve"></canvas>
+                  </div>
+                  <div class="row">
+                    <label class="name" for="brush">Brush</label>
+                    <input type="range" id="brush" min="1" max="12" value="4">
+                    <div class="seg">
+                      <input type="radio" name="tool" id="tool-paint" value="paint" checked><label for="tool-paint">Paint</label>
+                      <input type="radio" name="tool" id="tool-erase" value="erase"><label for="tool-erase">Erase</label>
+                    </div>
+                    <button type="button" id="keep-clear" class="btn small">Clear</button>
+                  </div>
+                </div>
+                <p id="keep-unavailable" class="muted small" hidden>Your photo couldn't be shown, so painting is off. Hands are still preserved.</p>
+              </div>
             </div>
           </details>
 
           <div class="actions stretch">
-            <button type="submit" id="go" class="btn primary big">
-              <svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><span id="go-label">Try on</span>
-            </button>
-            <a href="/me" id="need-photo" class="btn primary big" hidden>Add a photo of yourself first
-              <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            <button type="submit" id="go" class="btn primary big"><span id="go-label">Try on</span></button>
+            <a href="/me" id="need-photo" class="btn primary big" hidden>Add a photo of yourself first</a>
           </div>
           <p id="need-photo-note" class="muted small" hidden>Try-ons are painted onto a photo of you, and you have none yet.</p>
           <p id="item-error" class="error" role="alert" hidden></p>
@@ -167,11 +141,12 @@
             <p class="muted small" id="run-note"></p>
           </div>
           <div id="result" class="result" hidden>
-            <button type="button" id="result-open" class="result-img well person" aria-label="Open the result full size">
+            <button type="button" id="result-open" class="result-img well" aria-label="Open the result full size">
               <img id="result-img" alt="Try-on result: you wearing this garment">
             </button>
-            <div class="actions">
-              <button type="button" id="again" class="btn small"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>Try again, new seed</button>
+            <div class="row">
+              <span id="result-model" class="result-meta"></span>
+              <button type="button" id="again" class="btn small">Try again, new seed</button>
             </div>
             <div id="result-details"></div>
           </div>
@@ -183,7 +158,7 @@
         </section>
 
         <section class="danger-zone">
-          <button type="button" id="item-delete" class="btn small danger-ghost"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete garment</button>
+          <button type="button" id="item-delete" class="btn small danger-ghost">Delete garment</button>
           <div id="item-delete-confirm" class="inline-confirm" role="group" aria-labelledby="item-delete-q" hidden>
             <p id="item-delete-q"></p>
             <div class="actions">
@@ -206,7 +181,7 @@
     <div class="dialog-body">
       <label class="picker" for="add-image" id="add-picker">
         <img alt="The garment photo you picked" hidden>
-        <span class="hint"><svg class="icon big" aria-hidden="true"><use href="#i-shirt"/></svg><b>Choose a photo of the garment</b>Laid flat or on a hanger, the whole garment in frame</span>
+        <span class="hint"><b>Choose a photo of the garment</b>Laid flat or on a hanger, the whole garment in frame</span>
         <span class="no-preview-note">Photo picked. This browser can't preview it, but it will still upload.</span>
         <input id="add-image" name="image" type="file" accept="image/*">
       </label>
