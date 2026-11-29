@@ -2,13 +2,66 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
   <title>{% block title %}AI Wardrobe{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
 </head>
-<body>
-  <header class="top"><a href="/" class="brand">AI Wardrobe</a><span class="tag">demo</span></header>
-  <main>{% block content %}{% endblock %}</main>
+<body class="{% block body_class %}{% endblock %}">
+  <a class="skip" href="#main">Skip to content</a>
+
+  {# One sprite, so every icon is an inline <use> and nothing is fetched. #}
+  <svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.4a2.8 2.8 0 0 0 1.8 1.8L21 12l-5.4 1.8a2.8 2.8 0 0 0-1.8 1.8L12 21l-1.8-5.4a2.8 2.8 0 0 0-1.8-1.8L3 12l5.4-1.8a2.8 2.8 0 0 0 1.8-1.8z"/></symbol>
+      <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.2 3.6-7 8-7s8 2.8 8 7"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-shirt" viewBox="0 0 24 24"><path d="M8 3L3 6l2 4 3-1v12h8V9l3 1 2-4-5-3a4 4 0 0 1-8 0z"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.4v.1"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="nav">
+    <div class="nav-inner">
+      <a href="/catalog" class="brand">
+        <span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="#i-shirt"/></svg></span>
+        <span>AI Wardrobe</span>
+      </a>
+      {% if active %}
+      <nav class="nav-links" aria-label="Main">
+        <a href="/catalog" {% if active == "catalog" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>Catalog</span></a>
+        <a href="/me" {% if active == "me" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span>My photos</span></a>
+        <a href="/tryons" {% if active == "tryons" %}aria-current="page"{% endif %}><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Try-ons</span></a>
+      </nav>
+      <div class="nav-user">
+        <span id="nav-email" class="nav-email"></span>
+        <button type="button" id="sign-out" class="btn ghost small" hidden>Sign out</button>
+      </div>
+      {% endif %}
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">{% block content %}{% endblock %}</main>
+
+  {% if active %}
+  <footer class="foot">
+    <details class="details">
+      <summary>Details</summary>
+      <p class="muted small">Requests this page made, newest first.</p>
+      <ol id="reqlog" class="reqlog"></ol>
+    </details>
+  </footer>
+  {% endif %}
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
   {% block scripts %}{% endblock %}
 </body>
 </html>
