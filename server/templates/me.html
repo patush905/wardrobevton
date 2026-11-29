@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}My photos · AI Wardrobe{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>My photos</h1>
+    <p class="muted">Try-ons are painted onto the photo marked <b>current</b>.</p>
+  </div>
+</div>
+
+<div class="me-top">
+  <form id="upload" class="card upload" novalidate>
+    <h2>Add a photo</h2>
+    <label class="picker tall" for="photo" id="photo-picker">
+      <img alt="The photo you picked" hidden>
+      <span class="hint"><svg class="icon big" aria-hidden="true"><use href="#i-user"/></svg><b>Choose a photo of yourself</b>Facing the camera, arms at your sides, nothing in front of you, plain background</span>
+      <span class="no-preview-note">Photo picked. This browser can't preview it, but it will still upload.</span>
+      <input id="photo" name="photo" type="file" accept="image/*">
+    </label>
+    <p id="upload-error" class="error" role="alert" hidden></p>
+    <div class="actions stretch">
+      <button type="submit" id="upload-go" class="btn primary" disabled>Save photo</button>
+    </div>
+    <p class="muted small">iPhone HEIC photos work. Up to 20 MB. A new photo becomes your current one.</p>
+  </form>
+
+  <aside class="tips card" aria-label="Photo tips">
+    <h2>For the best result, pose like a model</h2>
+    <ul>
+      <li>Stand facing the camera with your arms relaxed at your sides.</li>
+      <li>Keep your hands, phone, bag and anything else out from in front of your body.</li>
+      <li>Use a plain, uncluttered background.</li>
+    </ul>
+    <p class="muted">Mirror selfies with the phone in front of your chest often come out wrong. Ask someone to take
+      the photo, or use a timer.</p>
+  </aside>
+</div>
+
+<section aria-labelledby="photos-h">
+  <h2 id="photos-h" class="section-h">Your photos <span class="count" id="photos-count"></span></h2>
+  <p id="photos-error" class="error" role="alert" hidden></p>
+  <div id="photos" class="grid photos" aria-busy="true">
+    {% for _ in range(3) %}<div class="photo-card skeleton-tile" aria-hidden="true"><span class="photo-img skeleton"></span><span class="skeleton line"></span></div>{% endfor %}
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script type="module" src="/static/me.js"></script>{% endblock %}

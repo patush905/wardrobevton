@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Sign in · AI Wardrobe{% endblock %}
+{% block body_class %}page-login{% endblock %}
+{% block content %}
+<div class="auth-wrap">
+  <section class="auth-card card" aria-labelledby="auth-title">
+    <div class="auth-intro">
+      <svg class="icon hanger-big" aria-hidden="true"><use href="#i-hanger"/></svg>
+      <h1 id="auth-title">Your wardrobe, on you</h1>
+      <p class="muted">Add a photo of yourself and photos of clothes, then see yourself wearing them.</p>
+    </div>
+
+    <div id="auth-loading" class="auth-loading" role="status">
+      <div class="skeleton line"></div>
+      <div class="skeleton line"></div>
+      <div class="skeleton line short"></div>
+      <span class="sr-only">Loading sign-in…</span>
+    </div>
+
+    <div id="auth-dev" hidden>
+      <p class="note"><b>Dev mode — no sign-in needed.</b> This server keeps everything in memory under one fixed
+        dev user, and forgets it when it restarts.</p>
+      <a id="dev-continue" class="btn primary block" href="/catalog">Continue</a>
+    </div>
+
+    <div id="auth-failed" hidden>
+      <p id="auth-failed-text" class="error" role="alert"></p>
+      <button type="button" id="auth-retry" class="btn block">Try again</button>
+    </div>
+
+    <form id="auth-form" hidden novalidate>
+      <div class="tabs full" role="tablist" aria-label="Sign in or create an account">
+        <button type="button" role="tab" id="tab-signin" aria-selected="true" aria-controls="auth-form">Sign in</button>
+        <button type="button" role="tab" id="tab-signup" aria-selected="false" aria-controls="auth-form" tabindex="-1">Create account</button>
+      </div>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="email" inputmode="email" required>
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" minlength="6" required>
+        <p id="password-hint" class="muted small" hidden>At least 6 characters. No confirmation email is sent.</p>
+      </div>
+      <p id="auth-error" class="error" role="alert" hidden></p>
+      <button type="submit" id="auth-submit" class="btn primary block">Sign in</button>
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script type="module" src="/static/login.js"></script>{% endblock %}
