@@ -28,6 +28,17 @@ Folds and shadows live in V and survive all of them (lift flattens them a
 little). Black, white and grey tops are most of VITON-HD; without dye and lift
 only about a third of the recoloured samples would look any different.
 
+Two styles (sample_params(style=...)):
+  full       the above: any hue, wide saturation and brightness. What the
+             colour-aug run trained on. Many of its samples are colours no
+             shop sells (a neon-green knit, a magenta denim jacket).
+  realistic  a nudge, not a new garment: hue within +-40 degrees, saturation
+             x0.8-1.25, brightness x0.85-1.1. A pale top is tinted to a pastel
+             about half the time and a black one lifted to a very dark colour
+             about half the time (weaker than in "full"); a top that already
+             has a colour is never dyed. Every sample should pass for a photo
+             of a real garment.
+
 Only NumPy and OpenCV, so it runs the same in the training workers and on a
 laptop.
 """
@@ -52,15 +63,39 @@ VAL_RANGE = (0.6, 1.15)
 # recolouring the garment photo alone would break the pairing.
 MIN_REGION = 0.02
 
+# The "realistic" style. Dye: (probability for a pale top, tint saturation);
+# lift: (probability for a dark top, strength).
+REAL_HUE = 40.0
+REAL_SAT_RANGE = (0.8, 1.25)
+REAL_VAL_RANGE = (0.85, 1.1)
+REAL_DYE_PROB_PALE, REAL_DYE_SAT = 0.5, (0.08, 0.35)
+REAL_LIFT_PROB_DARK, REAL_LIFT_STRENGTH = 0.5, (0.05, 0.18)
+STYLES = ("full", "realistic")
 
-def sample_params(rng, saturation: float = 0.5, value: float = 0.5) -> dict:
+
+def sample_params(rng, saturation: float = 0.5, value: float = 0.5, style: str = "full") -> dict:
     """One random transform. rng: a random.Random. saturation, value: the
     garment's median HSV S and V (0..1), which decide whether it needs a dye
-    or a lift to change at all."""
+    or a lift to change at all. style: "full" or "realistic" (module docstring)."""
     log_uniform = lambda lo, hi: math.exp(rng.uniform(math.log(lo), math.log(hi)))  # noqa: E731
     dark = value < 0.25
     pale = saturation < 0.15 and value > 0.55
     dye = lift = None
+    if style == "realistic":
+        if pale and rng.random() < REAL_DYE_PROB_PALE:
+            dye = colorsys.hsv_to_rgb(rng.random(), rng.uniform(*REAL_DYE_SAT), 1.0)
+        if dark and rng.random() < REAL_LIFT_PROB_DARK:
+            strength = rng.uniform(*REAL_LIFT_STRENGTH)
+            lift = tuple(strength * c for c in colorsys.hsv_to_rgb(rng.random(), rng.uniform(0.4, 0.9), 1.0))
+        return {
+            "dye": dye,
+            "lift": lift,
+            "hue": rng.uniform(-REAL_HUE, REAL_HUE),
+            "sat": log_uniform(*REAL_SAT_RANGE),
+            "val": log_uniform(0.95, REAL_VAL_RANGE[1]) if lift else log_uniform(*REAL_VAL_RANGE),
+        }
+    if style != "full":
+        raise ValueError(f"unknown colour style: {style} (one of {', '.join(STYLES)})")
     if rng.random() < (DYE_PROB_PALE if pale else DYE_PROB):
         dye = colorsys.hsv_to_rgb(rng.random(), rng.uniform(0.25, 0.8), 1.0)
     if dark and rng.random() < LIFT_PROB_DARK:
@@ -131,7 +166,8 @@ def recolour(rgb: np.ndarray, alpha: np.ndarray, params: dict) -> np.ndarray:
     return np.clip((x * (1 - a) + y * a) * 255.0 + 0.5, 0, 255).astype(np.uint8)
 
 
-def recolour_pair(person: np.ndarray, parse_lip: np.ndarray, cloth: np.ndarray, cloth_mask: np.ndarray, rng):
+def recolour_pair(person: np.ndarray, parse_lip: np.ndarray, cloth: np.ndarray, cloth_mask: np.ndarray, rng,
+                  style: str = "full"):
     """The same random transform on the person's top and on the garment photo.
 
     person, cloth: HxWx3 uint8 RGB. parse_lip: HxW LIP label map of the person.
@@ -145,7 +181,7 @@ def recolour_pair(person: np.ndarray, parse_lip: np.ndarray, cloth: np.ndarray, 
     # The garment's own colour, from the store photo (clean, evenly lit).
     core = cv2.erode(garment.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
     hsv = cv2.cvtColor(cloth, cv2.COLOR_RGB2HSV)[core if core.any() else garment]
-    params = sample_params(rng, float(np.median(hsv[:, 1])) / 255.0, float(np.median(hsv[:, 2])) / 255.0)
+    params = sample_params(rng, float(np.median(hsv[:, 1])) / 255.0, float(np.median(hsv[:, 2])) / 255.0, style)
     return (
         recolour(person, soft_alpha(worn, person), params),
         recolour(cloth, soft_alpha(garment, cloth), params),

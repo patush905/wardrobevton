@@ -24,6 +24,26 @@ keep classifier-free guidance working.
     it off the garment. No mask change, so at inference the mask must NOT be
     grown: Leffa.run(..., extend=0) - eval/lora_eval.py does this.
 
+--colour-style full|realistic: which recolouring (colour_aug.py). "full" is
+    any hue, what colour-aug trained on; "realistic" stays near the garment's
+    own colour (hue +-40 degrees, mild saturation and brightness).
+--warmup N: learning rate rises linearly over the first N steps, then stays.
+--ema DECAY: keep an exponential moving average of the adapter weights and
+    save THAT as lora.safetensors (so Leffa(lora=...) loads the EMA); the raw
+    weights are saved next to it as step_<N>/lora_raw.safetensors. The
+    validation numbers in the log are the EMA's, with the raw weights' as
+    val_*_raw. The average starts with a short window (decay (1+n)/(10+n)
+    until that reaches DECAY).
+All three default to off, which is the colour-aug run's behaviour. Round 1
+(docs/finetune.md) varies them:
+
+    modal run --detach -m modal_app.train_lora::main --name colour-gentle --spawn \
+        --steps 15000 --lr 3e-5 --rank 16 --warmup 500 --ema 0.999 \
+        --colour-aug 0.6 --save-every 2500 --max-hours 8
+    modal run --detach -m modal_app.train_lora::main --name colour-real --spawn \
+        --steps 15000 --lr 3e-5 --rank 16 --warmup 500 --ema 0.999 \
+        --colour-aug 0.4 --colour-style realistic --save-every 2500 --max-hours 8
+
 --extend-prob P: mask extension (the first experiment, off by default)
     Leffa learned that the mask is the garment's footprint, so it fills the
     whole mask with fabric - a crop top going onto someone in a long blouse
@@ -42,7 +62,8 @@ Output, in the tryon-weights Volume under leffa/lora/<name>/:
     step_<N>/lora.safetensors   every --save-every steps; Leffa(lora="<name>/step_<N>")
     lora.safetensors            the latest of those;      Leffa(lora="<name>")
     log.jsonl                   training loss every 25 steps, validation loss at each save
-    resume.pt                   adapter + optimizer state, rewritten every 250 steps
+    step_<N>/lora_raw.safetensors   with --ema: the weights before averaging
+    resume.pt                   adapter (+ EMA) + optimizer state, rewritten every 250 steps
 Everything is committed to the Volume as it is written. Modal can preempt a
 GPU container and restart it with the same arguments; the restart picks up
 from resume.pt, so use a new --name for a new run. --max-hours stops the run
@@ -89,8 +110,10 @@ def make_dataset(
     colour_prob: float = 0.0,
     split: str = "train",
     fixed: bool = False,
+    colour_style: str = "full",
 ):
     """extend_prob / colour_prob: share of samples that get each augmentation.
+    colour_style: colour_aug's "full" or "realistic".
     fixed: the same augmentation for a sample every time it is read (validation,
     previews); otherwise a fresh draw on every read."""
     import json
@@ -154,7 +177,8 @@ def make_dataset(
             if rng.random() < colour_prob:
                 cloth_mask = Image.open(f"{root}/cloth-mask/{name}.jpg").convert("L").resize((W, H), Image.BILINEAR)
                 person, cloth, params = colour_aug.recolour_pair(
-                    person, np.array(lip.resize((W, H), Image.NEAREST)), cloth, np.array(cloth_mask), rng
+                    person, np.array(lip.resize((W, H), Image.NEAREST)), cloth, np.array(cloth_mask), rng,
+                    style=colour_style,
                 )
                 coloured = params is not None
 
@@ -193,7 +217,11 @@ def train(
     save_every: int = 500,
     max_hours: float = 0.0,
     seed: int = 0,
+    warmup: int = 0,
+    ema: float = 0.0,
+    colour_style: str = "full",
 ):
+    import contextlib
     import json
     import os
     import sys
@@ -236,7 +264,26 @@ def train(
     config = dict(
         steps=steps, batch=batch, lr=lr, rank=rank, extend_prob=extend_prob, max_margin=max_margin,
         colour_aug=colour_aug, save_every=save_every, max_hours=max_hours, seed=seed,
+        warmup=warmup, ema=ema, colour_style=colour_style,
     )
+    # EMA of the adapter weights (--ema DECAY): what gets saved and validated
+    # when it is on. The optimizer keeps working on the raw weights.
+    shadow = {n: p.detach().clone() for n, p in named} if ema else None
+
+    @contextlib.contextmanager
+    def averaged():
+        """The EMA weights in the model for the duration (no-op without --ema)."""
+        if shadow is None:
+            yield
+            return
+        raw = {n: p.detach().clone() for n, p in named}
+        for n, p in named:
+            p.data.copy_(shadow[n])
+        try:
+            yield
+        finally:
+            for n, p in named:
+                p.data.copy_(raw[n])
 
     def log(**row):
         with open(f"{out_dir}/log.jsonl", "a") as f:
@@ -251,6 +298,9 @@ def train(
         for n, p in named:
             p.data.copy_(state["lora"][n])
         opt.load_state_dict(state["opt"])
+        if shadow is not None:
+            for n in shadow:
+                shadow[n].copy_(state["ema"][n])
         step, spent = state["step"], state["spent"]
         torch.manual_seed(seed + step)  # not the same noise and shuffling again
         print(f"resumed {name} at step {step}, {spent / 3600:.2f} h spent", flush=True)
@@ -261,14 +311,22 @@ def train(
         tmp = f"{out_dir}/resume.pt.tmp"
         torch.save(
             {"lora": {n: p.detach() for n, p in named}, "opt": opt.state_dict(),
-             "step": step, "spent": spent + time.time() - t0, "rank": rank},
+             "step": step, "spent": spent + time.time() - t0, "rank": rank,
+             **({"ema": shadow} if shadow is not None else {})},
             tmp,
         )
         os.replace(tmp, f"{out_dir}/resume.pt")
 
     def save():
-        state = lora_state(unet)
         os.makedirs(f"{out_dir}/step_{step}", exist_ok=True)
+        if shadow is not None:
+            # lora.safetensors is the EMA (what Leffa(lora=...) loads); the raw
+            # weights go next to it for comparison.
+            path = f"{out_dir}/step_{step}/lora_raw.safetensors"
+            save_file(lora_state(unet), path + ".tmp")
+            os.replace(path + ".tmp", path)
+        with averaged():
+            state = lora_state(unet)
         for path in (f"{out_dir}/step_{step}/lora.safetensors", f"{out_dir}/lora.safetensors"):
             save_file(state, path + ".tmp")
             os.replace(path + ".tmp", path)
@@ -338,7 +396,7 @@ def train(
         return out
 
     loader = torch.utils.data.DataLoader(
-        make_dataset(extend_prob, max_margin, seed, colour_prob=colour_aug),
+        make_dataset(extend_prob, max_margin, seed, colour_prob=colour_aug, colour_style=colour_style),
         batch_size=batch,
         shuffle=True,
         num_workers=8,
@@ -347,8 +405,17 @@ def train(
         timeout=600,  # a stuck worker fails the run (and the retry resumes) instead of idling the GPU
     )
 
+    def validate_all() -> dict:
+        """Validation of the weights a checkpoint holds: the EMA when --ema is
+        on (the raw weights then as *_raw), else the weights themselves."""
+        if shadow is None:
+            return validate()
+        with averaged():
+            v = validate()
+        return {**v, **{f"{k}_raw": x for k, x in validate().items()}}
+
     if step == 0:
-        v = validate()
+        v = validate_all()
         log(step=0, **v)
         print("step 0  " + "  ".join(f"{k} {x:.4f}" for k, x in v.items()), flush=True)
     t0, first, running, coloured, stop = time.time(), step, 0.0, 0.0, ""
@@ -365,10 +432,22 @@ def train(
             loss = F.mse_loss(pred, noise)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 1.0)
+            if warmup:
+                # Linear from lr/warmup to lr, then constant. From the step
+                # count, so a resumed run is on the same schedule.
+                for group in opt.param_groups:
+                    group["lr"] = lr * min(1.0, (step + 1) / warmup)
             opt.step()
             opt.zero_grad(set_to_none=True)
 
             step += 1
+            if shadow is not None:
+                # Short averaging window at first, so the EMA is not stuck at
+                # the (empty) initial adapter for the first thousand steps.
+                decay = min(ema, (1 + step) / (10 + step))
+                with torch.no_grad():
+                    for n, p in named:
+                        shadow[n].lerp_(p.detach(), 1.0 - decay)
             running += loss.item()
             coloured += b["coloured"].mean().item()
             elapsed = time.time() - t0
@@ -387,7 +466,7 @@ def train(
             if max_hours and spent + elapsed > max_hours * 3600:
                 stop = f"--max-hours {max_hours} reached"
             if step % save_every == 0 or step == steps or stop:
-                v = validate()
+                v = validate_all()
                 log(step=step, **v)
                 print(f"step {step}  " + "  ".join(f"{k} {x:.4f}" for k, x in v.items()), flush=True)
                 save()
@@ -413,13 +492,17 @@ def main(
     extend_prob: float = 0.0,
     save_every: int = 500,
     max_hours: float = 0.0,
+    warmup: int = 0,
+    ema: float = 0.0,
+    colour_style: str = "full",
     spawn: bool = False,
 ):
     """--spawn (with `modal run --detach`): start the run and return at once.
     Without it this process waits for the run, and a run someone is waiting for
     is cancelled when that process is killed - detached or not."""
     args = dict(steps=steps, batch=batch, lr=lr, rank=rank, colour_aug=colour_aug,
-                extend_prob=extend_prob, save_every=save_every, max_hours=max_hours)
+                extend_prob=extend_prob, save_every=save_every, max_hours=max_hours,
+                warmup=warmup, ema=ema, colour_style=colour_style)
     if spawn:
         call = train.spawn(name, **args)
         print(f"started {name}: function call {call.object_id}. Watch with `modal app logs <app id>`")
@@ -428,7 +511,8 @@ def main(
 
 
 @app.function(image=image, volumes={"/data": data}, cpu=4, timeout=900)
-def preview(n: int = 12, extend_prob: float = 0.0, max_margin: float = 0.30, colour_aug: float = 1.0) -> bytes:
+def preview(n: int = 12, extend_prob: float = 0.0, max_margin: float = 0.30, colour_aug: float = 1.0,
+            colour_style: str = "full") -> bytes:
     """A contact sheet of training samples to check by eye that they are what
     the model should see. Per sample: the garment photo, the target photo, and
     the target with the mask tinted - each as it goes into training - then the
@@ -440,7 +524,7 @@ def preview(n: int = 12, extend_prob: float = 0.0, max_margin: float = 0.30, col
     from PIL import Image
 
     sys.path.insert(0, "/leffa")
-    ds = make_dataset(extend_prob, max_margin, seed=0, colour_prob=colour_aug, fixed=True)
+    ds = make_dataset(extend_prob, max_margin, seed=0, colour_prob=colour_aug, fixed=True, colour_style=colour_style)
     plain = make_dataset(0.0, 0.0, seed=0, fixed=True)
     cells = []
     for i in range(0, len(ds), len(ds) // n)[:n]:
@@ -457,6 +541,7 @@ def preview(n: int = 12, extend_prob: float = 0.0, max_margin: float = 0.30, col
 
 
 @app.local_entrypoint()
-def show_samples(out: str = "train_samples.jpg", n: int = 12, colour_aug: float = 1.0, extend_prob: float = 0.0):
-    open(out, "wb").write(preview.remote(n, extend_prob=extend_prob, colour_aug=colour_aug))
+def show_samples(out: str = "train_samples.jpg", n: int = 12, colour_aug: float = 1.0, extend_prob: float = 0.0,
+                 colour_style: str = "full"):
+    open(out, "wb").write(preview.remote(n, extend_prob=extend_prob, colour_aug=colour_aug, colour_style=colour_style))
     print(f"saved {out}")
