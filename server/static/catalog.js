@@ -676,19 +676,73 @@ $("result-open").addEventListener("click", () => {
 
 const addDialog = $("add-dialog");
 const addPicker = wirePicker($("add-picker"), {
-  onPick: (_file, img) => {
+  onPick: (file, img) => {
     showError("add-error", "");
     showError("add-warning", smallGarmentWarning(img));
+    requestCutout(file, img);
   },
   onError: (message) => {
     showError("add-warning", "");
     showError("add-error", message);
+    clearCutout();
   },
 });
+
+// Background removal. The server cuts the garment out of whatever it lies on
+// and puts it on white; the user sees both versions and picks one. Nothing is
+// replaced without them seeing it, and a cut-out the server doesn't trust is
+// never offered.
+const cutout = { turn: 0, blob: null, pending: null };
+
+function clearCutout() {
+  cutout.turn++;
+  cutout.blob = null;
+  cutout.pending = null;
+  for (const id of ["add-bg-removed", "add-bg-original"]) {
+    const el = $(id);
+    if (el.src.startsWith("blob:") && id === "add-bg-removed") URL.revokeObjectURL(el.src);
+    el.removeAttribute("src");
+  }
+  $("add-bg").hidden = true;
+  showError("add-bg-status", "");
+}
+
+function requestCutout(file, previewImg) {
+  clearCutout();
+  const mine = cutout.turn;
+  showError("add-bg-status", "Removing the background…");
+  const body = new FormData();
+  body.set("image", file);
+  cutout.pending = (async () => {
+    let res;
+    try {
+      res = await fetch("/api/garments/cutout", { method: "POST", body, credentials: "same-origin" });
+    } catch {
+      if (mine === cutout.turn) showError("add-bg-status", "Couldn't remove the background. Your original photo will be used.");
+      return;
+    }
+    if (mine !== cutout.turn) return;
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      showError("add-bg-status", typeof data.detail === "string" ? data.detail
+        : "Couldn't remove the background. Your original photo will be used.");
+      return;
+    }
+    const blob = await res.blob();
+    if (mine !== cutout.turn) return;
+    cutout.blob = blob;
+    $("add-bg-removed").src = URL.createObjectURL(blob);
+    if (previewImg.src && !previewImg.hidden) $("add-bg-original").src = previewImg.src;
+    $("add-form").elements.bg.value = "removed";
+    showError("add-bg-status", "");
+    $("add-bg").hidden = false;
+  })();
+}
 
 function resetAdd() {
   $("add-form").reset();
   addPicker.reset();
+  clearCutout();
   showError("add-error", "");
   showError("add-warning", "");
   $("add-submit").disabled = false;
@@ -715,14 +769,21 @@ $("add-form").addEventListener("submit", async (e) => {
   const file = addPicker.input.files[0];
   if (!file) return showError("add-error", "Choose a photo of the garment first.");
   showError("add-error", "");
+  const button = $("add-submit");
+  button.disabled = true;
+  if (cutout.pending) {
+    // Still removing the background: wait, so the choice the user sees is the one used.
+    button.textContent = "Removing background…";
+    await cutout.pending;
+  }
   const body = new FormData();
-  body.set("image", file);
+  const useCutout = cutout.blob && $("add-form").elements.bg.value === "removed";
+  if (useCutout) body.set("image", cutout.blob, "garment.jpg");
+  else body.set("image", file);
   body.set("category", $("add-form").elements.category.value);
   const name = $("add-name").value.trim();
   if (name) body.set("name", name);
 
-  const button = $("add-submit");
-  button.disabled = true;
   button.textContent = "Adding…";
   try {
     const g = await api("POST", "/api/garments", { body });

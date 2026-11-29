@@ -35,7 +35,10 @@ image = (
         "pillow-heif>=0.18",
         "supabase>=2.10",
         "pyjwt[crypto]>=2.9",
+        "rembg[cpu]>=2.0.60",  # garment background removal (server/cutout.py)
     )
+    # Fetch the cut-out model at build time, not on the first upload (~170 MB).
+    .run_commands("python -c \"from rembg import new_session; new_session('u2net')\"")
     # add_local_dir, not add_local_python_source: templates/ and static/ are
     # not .py files and would be skipped. mapping/ is the mediapipe research
     # code; the web app never imports it.

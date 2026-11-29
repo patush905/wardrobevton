@@ -507,3 +507,14 @@ div.thumb { cursor: default; border-color: transparent; }
   .progress .bar::after { animation: none; left: 0; width: 100%; opacity: .45; }
   button.tile:hover, .history-tile:hover, button.thumb:hover, .btn:active { transform: none; }
 }
+
+/* Add garment: original vs background removed */
+.bg-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.bg-option { position: relative; display: grid; gap: 6px; padding: 8px; border: 1.5px solid var(--line); border-radius: 12px;
+             background: var(--surface); cursor: pointer; text-align: center; font-size: 13px; font-weight: 600; color: var(--mute); }
+.bg-option:hover { border-color: var(--line-strong); }
+.bg-option input { position: absolute; opacity: 0; pointer-events: none; }
+.bg-option img { width: 100%; aspect-ratio: 3 / 4; object-fit: contain; background: #fff; border-radius: 8px; }
+.bg-option img:not([src]) { visibility: hidden; }
+.bg-option:has(input:checked) { border-color: var(--accent); color: var(--ink); box-shadow: 0 0 0 3px var(--accent-soft); }
+.bg-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }

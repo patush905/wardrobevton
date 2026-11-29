@@ -8,11 +8,13 @@ Every query filters by the signed-in user's id; another user's garment id is
 a 404, the same as one that doesn't exist.
 """
 
+import asyncio
+import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 
-from server import keys
+from server import cutout, keys
 from server.auth import User, current_user
 from server.db import new_id, now
 from server.deps import get_repo, get_storage
@@ -23,9 +25,29 @@ from server.services.assets import garments_out
 from server.vton.base import Category
 
 router = APIRouter(prefix="/api/garments", tags=["garments"])
+log = logging.getLogger("garments")
 
 DEFAULT_NAME = {"upper_body": "Top", "lower_body": "Bottoms", "dresses": "Dress"}
 NAME_MAX = 80
+
+
+@router.post("/cutout")
+async def cutout_preview(image: Annotated[UploadFile, File()], user: User = Depends(current_user)):
+    """The photo with its background removed (garment on white), as a JPEG.
+
+    Nothing is stored: the page shows this next to the original and uploads
+    whichever one the user picks to POST /api/garments. 422 when the cut-out
+    looks wrong, so only the original is offered.
+    """
+    data = await image_jpeg(image, "garment photo")
+    try:
+        out, why = await asyncio.to_thread(cutout.cutout, data)
+    except Exception:
+        log.exception("background removal crashed")
+        raise HTTPException(422, "Background removal isn't available right now. Your original photo will be used.")
+    if out is None:
+        raise HTTPException(422, f"Background removal {why}. Your original photo will be used.")
+    return Response(out, media_type="image/jpeg")
 
 
 @router.get("", response_model=list[Garment])

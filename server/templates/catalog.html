@@ -209,6 +209,23 @@
         <input id="add-image" name="image" type="file" accept="image/*">
       </label>
       <p id="add-warning" class="warn small" role="status" hidden></p>
+      <div class="field" id="add-bg" hidden>
+        <span class="label" id="add-bg-label">Background</span>
+        <div class="bg-choice" role="radiogroup" aria-labelledby="add-bg-label">
+          <label class="bg-option">
+            <input type="radio" name="bg" value="removed" checked>
+            <img id="add-bg-removed" alt="The garment with its background removed">
+            <span>Background removed</span>
+          </label>
+          <label class="bg-option">
+            <input type="radio" name="bg" value="original">
+            <img id="add-bg-original" alt="Your original photo">
+            <span>Original</span>
+          </label>
+        </div>
+        <p class="muted small">Pick whichever looks right. Removing the background helps most when the garment was photographed on a bed or a patterned floor.</p>
+      </div>
+      <p id="add-bg-status" class="muted small" role="status" hidden></p>
       <div class="field">
         <span class="label" id="add-cat-label">Category</span>
         <div class="seg wide" role="radiogroup" aria-labelledby="add-cat-label">
