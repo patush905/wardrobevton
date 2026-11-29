@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>{% block title %}AI Wardrobe{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,650&display=swap">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -13,6 +16,15 @@
   {# One sprite, so every icon is an inline <use> and nothing is fetched. #}
   <svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
     <defs>
+      <linearGradient id="g-brass" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#fff0b8"/><stop offset=".45" stop-color="#d9b255"/><stop offset="1" stop-color="#8a6420"/>
+      </linearGradient>
+      <symbol id="i-hanger" viewBox="0 0 96 48">
+        <g fill="none" stroke="url(#g-brass)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M48 24V16c0-3 5-4 5-8.500a5 5 0 1 0-5 5"/>
+          <path d="M48 24L8 41.500a3 3 0 0 0 1.500 5.500h77a3 3 0 0 0 1.500-5.500z"/>
+        </g>
+      </symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
       <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></symbol>

@@ -121,6 +121,7 @@ function tile(g) {
     onclick: () => select(g.id),
   },
     h("span", { class: "tile-img well garment" },
+      icon("hanger", "hanger"),
       guard(h("img", { src: g.image_url, alt: "", loading: "lazy" })),
       badge(g.tryon_count || 0)),
     h("span", { class: "tile-meta" },
@@ -130,7 +131,7 @@ function tile(g) {
 
 function addTile() {
   return h("button", { type: "button", class: "tile add-tile", onclick: openAdd },
-    h("span", { class: "tile-img" }, icon("plus", "big")),
+    h("span", { class: "tile-img" }, icon("hanger", "hanger"), icon("plus", "big")),
     h("span", { class: "tile-meta" },
       h("span", { class: "tile-name" }, "Add garment"),
       h("span", { class: "tile-cat" }, "Upload a photo")));
@@ -147,9 +148,9 @@ function renderGrid() {
 
   if (!all.length) {
     grid.replaceChildren(h("div", { class: "empty" },
-      icon("shirt", "big"),
-      h("h2", null, "Your catalog is empty"),
-      h("p", { class: "muted" }, "Add photos of clothes — yours, or ones you are thinking of buying — and try them on."),
+      icon("hanger", "hanger-big"),
+      h("h2", null, "Your wardrobe is empty"),
+      h("p", { class: "muted" }, "Hang up your first garment. Add photos of clothes — yours, or ones you are thinking of buying — and try them on."),
       h("button", { type: "button", class: "btn primary", onclick: openAdd }, icon("plus"), "Add your first garment")));
     return;
   }

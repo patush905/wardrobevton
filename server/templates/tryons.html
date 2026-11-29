@@ -17,8 +17,10 @@
 
 <p id="tryons-error" class="error" role="alert" hidden></p>
 <p id="tryons-live" class="sr-only" role="status" aria-live="polite"></p>
+<div class="wardrobe">
 <div id="list" class="grid tiles history" role="tabpanel" aria-label="Try-ons" aria-busy="true">
-  {% for _ in range(8) %}<div class="tile skeleton-tile" aria-hidden="true"><span class="tile-img skeleton"></span><span class="skeleton line"></span></div>{% endfor %}
+  {% for _ in range(8) %}<div class="tile skeleton-tile" aria-hidden="true"><span class="tile-img skeleton"><svg class="icon hanger" aria-hidden="true"><use href="#i-hanger"/></svg></span><span class="skeleton line"></span></div>{% endfor %}
+</div>
 </div>
 {% endblock %}
 {% block scripts %}<script type="module" src="/static/tryons.js"></script>{% endblock %}

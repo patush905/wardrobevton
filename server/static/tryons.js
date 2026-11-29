@@ -125,6 +125,7 @@ function card(t) {
   return h("article", { class: `tile history-tile ${t.status.toLowerCase()}`, "data-id": t.id },
     h("button", { type: "button", class: "tile-open", "aria-label": `${verb} ${name}, ${timeAgo(t.created_at)}`, onclick: () => open(t) },
       h("span", { class: "tile-img well garment" },
+        icon("hanger", "hanger"),
         guard(h("img", { src: t.garment_image_url, alt: "", loading: "lazy" })),
         t.status === "COMPLETED" && h("span", { class: "view" }, icon("expand"), "View result"))),
     h("div", { class: "tile-meta" },

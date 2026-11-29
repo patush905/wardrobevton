@@ -33,8 +33,10 @@
     </a>
 
     <p id="catalog-error" class="error" role="alert" hidden></p>
+    <div class="wardrobe">
     <div id="grid" class="grid tiles" role="tabpanel" aria-label="Garments" aria-busy="true">
-      {% for _ in range(8) %}<div class="tile skeleton-tile" aria-hidden="true"><span class="tile-img skeleton"></span><span class="skeleton line"></span></div>{% endfor %}
+      {% for _ in range(8) %}<div class="tile skeleton-tile" aria-hidden="true"><span class="tile-img skeleton"><svg class="icon hanger" aria-hidden="true"><use href="#i-hanger"/></svg></span><span class="skeleton line"></span></div>{% endfor %}
+    </div>
     </div>
   </section>
 
