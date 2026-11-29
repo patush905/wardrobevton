@@ -18,8 +18,12 @@ All commands run from the repo root with `PYTHONPATH=.` and the project venv.
 at steps 3750, 7500, 11250 and the last step (15000, or a little less if the
 8-hour limit comes first).
 
-    modal run --detach -m modal_app.train_lora::main --name colour-aug \
+    modal run --detach -m modal_app.train_lora::main --name colour-aug --spawn \
         --steps 15000 --rank 64 --colour-aug 0.6 --save-every 3750 --max-hours 8
+
+`--spawn` matters: without it the local process waits for the run, and killing
+that process cancels the run even under `--detach` (this ended the first
+launch of `colour-aug` after 100 steps).
 
 ## Watching a run
 

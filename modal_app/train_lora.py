@@ -3,7 +3,7 @@ LoRA fine-tunes of Leffa's VITON-HD model. Two data augmentations, each an
 experiment of its own; run one at a time so a result can be pinned on it.
 
     # colour fidelity (the current run)
-    modal run --detach -m modal_app.train_lora::main --name colour-aug \
+    modal run --detach -m modal_app.train_lora::main --name colour-aug --spawn \
         --steps 15000 --rank 64 --colour-aug 0.6 --save-every 3750 --max-hours 8
     # what the training samples look like
     modal run -m modal_app.train_lora::show_samples --colour-aug 1 --extend-prob 0
@@ -413,11 +413,18 @@ def main(
     extend_prob: float = 0.0,
     save_every: int = 500,
     max_hours: float = 0.0,
+    spawn: bool = False,
 ):
-    train.remote(
-        name, steps=steps, batch=batch, lr=lr, rank=rank, colour_aug=colour_aug,
-        extend_prob=extend_prob, save_every=save_every, max_hours=max_hours,
-    )
+    """--spawn (with `modal run --detach`): start the run and return at once.
+    Without it this process waits for the run, and a run someone is waiting for
+    is cancelled when that process is killed - detached or not."""
+    args = dict(steps=steps, batch=batch, lr=lr, rank=rank, colour_aug=colour_aug,
+                extend_prob=extend_prob, save_every=save_every, max_hours=max_hours)
+    if spawn:
+        call = train.spawn(name, **args)
+        print(f"started {name}: function call {call.object_id}. Watch with `modal app logs <app id>`")
+    else:
+        train.remote(name, **args)
 
 
 @app.function(image=image, volumes={"/data": data}, cpu=4, timeout=900)
