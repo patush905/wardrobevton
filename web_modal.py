@@ -5,12 +5,14 @@ Deploy the website (server/) to Modal as a small CPU-only web app.
     modal deploy web_modal.py   # permanent URL
 
 Settings come from the local .env (VTON_PROVIDER, MODAL_ENDPOINT_URL,
-MODAL_TOKEN), sent to Modal as a secret at deploy time - .env never goes
-into the image.
+MODAL_TOKEN, SUPABASE_*), sent to Modal as a secret at deploy time - .env
+never goes into the image.
 
-Jobs live in memory (services/tryons.py), so this pins the app to a single
-container: a poll that landed on a second container would 404. Lift
-max_containers once jobs move to Supabase.
+Keep max_containers=1. Job rows live in Supabase now, but each try-on still
+runs as a task inside the container that accepted it, and a container that
+starts up marks every QUEUED/RUNNING job as interrupted (services/tryons.py
+recover) - a second container would fail the first one's jobs. Without
+Supabase configured everything is in memory, which needs one container too.
 """
 
 from pathlib import Path
@@ -31,6 +33,8 @@ image = (
         "httpx>=0.27",
         "pillow>=11.0",
         "pillow-heif>=0.18",
+        "supabase>=2.10",
+        "pyjwt[crypto]>=2.9",
     )
     # add_local_dir, not add_local_python_source: templates/ and static/ are
     # not .py files and would be skipped. mapping/ is the mediapipe research
