@@ -42,7 +42,7 @@ OOPS = "Something went wrong on our side. Please try again."
 
 
 async def submit(user_id: str, garment_id: str, avatar_id: str | None, fit: Fit, seed: int,
-                 protect_hands: bool, keep: bytes | None) -> dict:
+                 protect_hands: bool, keep: bytes | None, model: str = "leffa") -> dict:
     """Create the job row and start it. Returns the row (status QUEUED)."""
     repo, storage = get_repo(), get_storage()
 
@@ -84,19 +84,21 @@ async def submit(user_id: str, garment_id: str, avatar_id: str | None, fit: Fit,
                 await storage.remove([keep_path])
             raise
 
-    task = asyncio.create_task(_run(job, avatar["storage_path"], garment["storage_path"]))
+    # The model isn't a column: it travels with the task, and the finished row
+    # records it in model_version.
+    task = asyncio.create_task(_run(job, avatar["storage_path"], garment["storage_path"], model))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return job
 
 
-async def _run(job: dict, avatar_path: str, garment_path: str) -> None:
+async def _run(job: dict, avatar_path: str, garment_path: str, model: str = "leffa") -> None:
     repo, storage = get_repo(), get_storage()
     job_id, user_id = job["id"], job["user_id"]
     try:
         if await repo.update_tryon(job_id, {"status": "RUNNING", "started_at": now()}) is None:
             return  # deleted before it started
-        provider = get_provider()
+        provider = get_provider(model)
         log.info("job %s -> %s fit=%s seed=%s", job_id[:8], provider.provider_id,
                  job["fit"], job["seed"])
 

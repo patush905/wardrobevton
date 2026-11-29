@@ -39,7 +39,7 @@ async def fresh_state(monkeypatch):
     clear_caches()
     tryons._submit_locks.clear()  # asyncio locks belong to one test's event loop
     provider = MockProvider(delay_s=0.05)
-    monkeypatch.setattr(tryons, "get_provider", lambda: provider)
+    monkeypatch.setattr(tryons, "get_provider", lambda model="leffa": provider)
     yield provider
     # Let jobs still running finish against this test's repo, not the next one's.
     if tryons._tasks:

@@ -23,11 +23,13 @@ from pillow_heif import register_heif_opener
 register_heif_opener()
 
 from server.auth import User, current_user  # noqa: E402
+from server.config import get_settings  # noqa: E402
 from server.deps import get_repo  # noqa: E402
 from server.errors import not_found  # noqa: E402
 from server.schemas import Tryon, TryonAccepted  # noqa: E402
 from server.services import tryons  # noqa: E402
 from server.services.assets import tryons_out  # noqa: E402
+from server.vton import registry  # noqa: E402
 from server.vton.base import Fit  # noqa: E402
 
 router = APIRouter(prefix="/api/tryons", tags=["tryons"])
@@ -98,15 +100,19 @@ async def submit(
     seed: Annotated[int, Form(ge=0, le=2**31 - 1)] = 1,
     protect_hands: Annotated[bool, Form()] = True,
     keep: Annotated[UploadFile | None, File()] = None,
+    model: Annotated[str | None, Form()] = None,
     user: User = Depends(current_user),
 ):
+    model = model or get_settings().default_model
+    if model not in registry.available_models():
+        raise HTTPException(422, f"The {registry.LABELS.get(model, model)} model isn't available right now.")
     # A form with an untouched file input still sends the field, empty.
     keep_png = None
     if keep is not None and (keep.filename or keep.size):
         keep_png = _encoded(await _image(keep, "keep mask"), "PNG")
     job = await tryons.submit(
         user.id, garment_id, avatar_id or None,
-        Fit(length=length, width=width, tuck=tuck, crop=crop), seed, protect_hands, keep_png)
+        Fit(length=length, width=width, tuck=tuck, crop=crop), seed, protect_hands, keep_png, model)
     return TryonAccepted(id=job["id"], status=job["status"])
 
 

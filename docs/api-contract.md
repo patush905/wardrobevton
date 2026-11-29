@@ -157,3 +157,17 @@ through the API above. A page whose first API call returns 401 redirects to
 
 Browser-direct uploads, a separate job-queue worker, Modal callbacks
 (`routers/internal.py`), garment auto-classification, password reset emails.
+
+## Model switch (v1.1)
+
+Two try-on models: `leffa` (default) and `fashn` (FASHN VTON v1.5, offered only
+when `MODAL_FASHN_URL` is set, or always with `VTON_PROVIDER=mock`).
+
+- `GET /api/config` adds `"models": [{"id": "leffa", "label": "Leffa"}, {"id": "fashn", "label": "FASHN v1.5"}]`
+  (default first) and `"default_model": "leffa"`.
+- `POST /api/tryons` takes an optional form field `model` (`leffa` | `fashn`);
+  missing = the default. An unavailable or unknown model → 422
+  `"The FASHN v1.5 model isn't available right now."`
+- `Tryon` adds `"model": "leffa" | "fashn" | null` (null until finished), read
+  from `model_version`.
+- Fit options (`length/width/tuck/crop`) are Leffa-only; FASHN ignores them.

@@ -45,6 +45,12 @@ class Settings(BaseSettings):
     # Same value as TRYON_TOKEN in the Modal secret "wardrobe-endpoint".
     modal_token: str = ""
     modal_timeout_s: float = 300.0
+    # FASHN VTON v1.5 (modal_app/fashn_app.py), the second model users can pick.
+    # Same request/response contract and token as the Leffa endpoint. Empty =
+    # FASHN isn't offered (except with VTON_PROVIDER=mock, where both are fake).
+    modal_fashn_url: str = ""
+    # The model a try-on uses when the request doesn't name one.
+    default_model: Literal["leffa", "fashn"] = "leffa"
     # Try-ons one user may have QUEUED or RUNNING at once (429 beyond it).
     max_user_jobs: int = 2
 

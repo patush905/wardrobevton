@@ -14,10 +14,18 @@ from server.vton.base import Category
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
 
+class ModelOption(BaseModel):
+    id: str  # "leffa" | "fashn": the value POST /api/tryons takes as `model`
+    label: str
+
+
 class Config(BaseModel):
     auth: str  # "supabase" | "dev"
     supabase_url: str | None = None
     supabase_anon_key: str | None = None
+    # Try-on models this server can run, the default first.
+    models: list[ModelOption] = []
+    default_model: str = "leffa"
 
 
 class SessionIn(BaseModel):
@@ -74,6 +82,8 @@ class Tryon(BaseModel):
     applied: dict | None = None  # the mask changes the GPU reports
     seed: int
     model_version: str | None = None
+    # Which model made it ("leffa" | "fashn"), once finished; None before.
+    model: str | None = None
     duration_ms: int | None = None
     error_code: str | None = None  # set once FAILED
     error_detail: str | None = None

@@ -30,7 +30,7 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from server.config import Settings, get_settings
-from server.schemas import Config, SessionIn
+from server.schemas import Config, ModelOption, SessionIn
 from server.schemas import User as UserOut
 
 log = logging.getLogger("auth")
@@ -144,11 +144,15 @@ def _browser_safe(key: str) -> str | None:
 @router.get("/api/config", response_model=Config)
 async def config():
     """What the browser needs to start supabase-js. Public."""
+    from server.vton import registry
+
     s = get_settings()
+    models = [ModelOption(id=m, label=registry.LABELS[m]) for m in registry.available_models()]
+    common = {"models": models, "default_model": models[0].id}
     if not s.supabase_mode:
-        return Config(auth="dev")
+        return Config(auth="dev", **common)
     return Config(auth="supabase", supabase_url=s.supabase_url,
-                  supabase_anon_key=_browser_safe(s.supabase_anon_key))
+                  supabase_anon_key=_browser_safe(s.supabase_anon_key), **common)
 
 
 @router.post("/auth/session", status_code=204)

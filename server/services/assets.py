@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 from server.deps import get_repo, get_storage
 from server.schemas import Avatar, Garment, Tryon
+from server.vton import registry
 
 
 async def avatars_out(rows: list[dict]) -> list[Avatar]:
@@ -69,7 +70,8 @@ async def tryons_out(user_id: str, rows: list[dict]) -> list[Tryon]:
         person_image_url=urls.get(avatar_path.get(r["avatar_id"])),
         result_url=urls.get(r.get("result_path")), mask_url=urls.get(r.get("mask_path")),
         fit=r["fit"], applied=r.get("applied"), seed=r["seed"],
-        model_version=r.get("model_version"), duration_ms=r.get("duration_ms"),
+        model_version=r.get("model_version"), model=registry.model_of(r.get("model_version")),
+        duration_ms=r.get("duration_ms"),
         error_code=r.get("error_code"), error_detail=r.get("error_detail"),
         created_at=r["created_at"], completed_at=r.get("completed_at"), elapsed_s=_elapsed(r),
     ) for r in rows]

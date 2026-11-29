@@ -262,3 +262,42 @@ async def test_startup_marks_stale_jobs_interrupted(client):
 async def test_preview_still_works(client):
     r = await client.post("/api/tryons/preview", files={"photo": png()})
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+
+
+async def test_model_switch_routes_to_that_model(client, monkeypatch):
+    from server.vton import registry
+    from server.vton.mock import MockProvider
+
+    asked = []
+
+    def provider_for(model="leffa"):
+        asked.append(model)
+        p = MockProvider(delay_s=0.01)
+        p.model_version = f"mock-{model}"
+        return p
+
+    monkeypatch.setattr(tryons, "get_provider", provider_for)
+    await add_avatar(client)
+    garment = await add_garment(client)
+
+    fashn = await wait(client, (await submit(client, garment["id"], model="fashn")).json()["id"])
+    plain = await wait(client, (await submit(client, garment["id"])).json()["id"])
+    assert asked == ["fashn", "leffa"]  # no model field = the default, Leffa
+    assert (fashn["model"], fashn["model_version"]) == ("fashn", "mock-fashn")
+    assert plain["model"] == "leffa"
+
+    cfg = (await client.get("/api/config")).json()
+    assert [m["id"] for m in cfg["models"]] == ["leffa", "fashn"] and cfg["default_model"] == "leffa"
+    assert registry.model_of(None) is None
+
+
+async def test_unavailable_or_unknown_model_is_422(client, monkeypatch):
+    from server.vton import registry
+
+    await add_avatar(client)
+    garment = await add_garment(client)
+    monkeypatch.setattr(registry, "available_models", lambda: ["leffa"])
+    for model in ("fashn", "nonsense"):
+        r = await submit(client, garment["id"], model=model)
+        assert r.status_code == 422 and "isn't available" in r.json()["detail"]
+    assert [m["id"] for m in (await client.get("/api/config")).json()["models"]] == ["leffa"]

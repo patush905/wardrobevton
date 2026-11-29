@@ -32,11 +32,16 @@ class ModalLeffaProvider(VtonProvider):
     provider_id = "modal_leffa"
     model_version = "leffa-05a2591"
 
-    def __init__(self):
+    def __init__(self, url: str = "", provider_id: str = "", model_version: str = ""):
+        """Defaults: the Leffa endpoint. The FASHN endpoint speaks the same
+        contract, so the registry reuses this class with its URL."""
         s = get_settings()
-        if not s.modal_endpoint_url or not s.modal_token:
+        self.url = url or s.modal_endpoint_url
+        if not self.url or not s.modal_token:
             raise RuntimeError("set MODAL_ENDPOINT_URL and MODAL_TOKEN in .env")
-        self.url, self.token, self.timeout = s.modal_endpoint_url, s.modal_token, s.modal_timeout_s
+        self.token, self.timeout = s.modal_token, s.modal_timeout_s
+        self.provider_id = provider_id or self.provider_id
+        self.model_version = model_version or self.model_version
 
     async def try_on(self, request: VtonRequest) -> VtonResult:
         b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731

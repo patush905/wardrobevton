@@ -122,7 +122,8 @@ def test_unreachable_jwks_is_not_reported_as_a_bad_token(monkeypatch, jwks):
 
 
 async def test_dev_mode_endpoints(client, client_b):
-    assert (await client.get("/api/config")).json() == {
+    cfg = (await client.get("/api/config")).json()
+    assert {k: cfg[k] for k in ("auth", "supabase_url", "supabase_anon_key")} == {
         "auth": "dev", "supabase_url": None, "supabase_anon_key": None}
     me = await client.get("/api/me")
     assert me.status_code == 200
@@ -163,7 +164,8 @@ def browser(app, base_url="https://wardrobe.example"):
 
 async def test_supabase_mode_session_cookie(supabase_app, jwks):
     async with browser(supabase_app) as c:
-        assert (await c.get("/api/config")).json() == {
+        cfg = (await c.get("/api/config")).json()
+        assert {k: cfg[k] for k in ("auth", "supabase_url", "supabase_anon_key")} == {
             "auth": "supabase", "supabase_url": URL, "supabase_anon_key": "sb_publishable_abc"}
         r = await c.get("/api/me")
         assert r.status_code == 401 and r.json() == {"detail": "You are not signed in."}
