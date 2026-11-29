@@ -280,3 +280,121 @@ def paste_back(generated: np.ndarray, original: np.ndarray, keep: np.ndarray, fe
     alpha = cv2.GaussianBlur(alpha, (2 * k + 1, 2 * k + 1), 0).astype(np.float32) / 255
     alpha = np.maximum(alpha, keep.astype(np.float32))[..., None]
     return (original * alpha + generated * (1 - alpha)).round().astype(np.uint8)
+
+
+# --- Person crop --------------------------------------------------------------
+#
+# Leffa works at 768x1024 and was trained on studio photos framed head to
+# mid-thigh. Fit a full-body runway or event shot into that and the torso is
+# a couple of hundred pixels tall: the new top is barely painted, or the old
+# one shows through. So when the person is small in the frame, the try-on runs
+# on a 3:4 crop around them and the result is pasted back into the full photo.
+
+CROP_MIN_ZOOM = 1.25  # below this the person already fills the frame
+CROP_MAX_ZOOM = 4.0  # beyond this the crop is mostly upscaling blur
+
+
+def crop_box(
+    parse: np.ndarray, keypoints, garment: str = "upper_body", margin: float = 0.10
+) -> tuple[tuple[int, int, int, int], float] | None:
+    """The 3:4 box to run the try-on in, or None to use the whole frame.
+
+    parse and keypoints come from a first pass over the whole photo. Returns
+    ((x0, y0, x1, y1), zoom) in parse pixels: the box is exactly 3:4, inside
+    the frame, and holds the person from the top of the head down to - for
+    tops - half a torso length below the hips, the framing the VITON-HD model
+    knows. Other garments keep the whole person. None when the zoom would be
+    under CROP_MIN_ZOOM.
+
+    The person is the parser's largest blob, not OpenPose's skeleton: in event
+    photos OpenPose often returns someone in the audience (Leffa's wrapper
+    takes the first body it lists), while the parser stays on the subject. The
+    keypoints are only trusted for the hip line when they sit on that blob.
+    """
+    h, w = parse.shape
+    if w * 4 != h * 3:
+        return None
+    n, labels, stats, _ = cv2.connectedComponentsWithStats((parse > 0).astype(np.uint8))
+    if n < 2:
+        return None
+    i = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    person = labels == i
+    if stats[i, cv2.CC_STAT_AREA] < 0.004 * h * w:
+        return None  # specks, not a person
+    rows = np.where(person.any(1))[0]
+    top, bottom = rows[0], rows[-1] + 1
+
+    if garment == "upper_body":
+        upper = np.where((person & np.isin(parse, (UPPER, LEFT_ARM, RIGHT_ARM))).any(1))[0]
+        shirt = np.where((person & (parse == UPPER)).any(1))[0]
+        near = cv2.dilate(person.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+        torso_points = [keypoints[j] for j in SHOULDERS + HIPS]
+        on_person = all(
+            _seen(pt) and 0 <= int(pt[1]) < h and 0 <= int(pt[0]) < w and near[int(pt[1]), int(pt[0])]
+            for pt in torso_points
+        )
+        lines = body_lines(keypoints) if on_person else None
+        if lines is not None and lines[1] > 0:
+            hip, torso = lines
+            end = hip + 0.5 * torso
+            if len(shirt):  # a long top stays whole
+                end = max(end, shirt[-1] + 0.1 * torso)
+            bottom = min(bottom, int(end))
+        elif len(upper):
+            # No usable skeleton: top and arms from the parser, plus a little.
+            bottom = min(bottom, int(upper[-1] + 0.15 * (upper[-1] - top)))
+    cols = np.where(person[top:bottom].any(0))[0]
+    if bottom - top < 8 or len(cols) == 0:
+        return None
+    left, right = cols[0], cols[-1] + 1
+    pad = margin * (bottom - top)
+    bw, bh = right - left + 2 * pad, bottom - top + 2 * pad
+    unit = h // 4  # the box is (3k, 4k); the frame is (3 unit, 4 unit)
+    k = int(np.ceil(max(bw / 3, bh / 4, unit / CROP_MAX_ZOOM)))
+    if unit / k < CROP_MIN_ZOOM:
+        return None
+    x0 = int(np.clip(round((left + right) / 2 - 1.5 * k), 0, w - 3 * k))
+    y0 = int(np.clip(round((top + bottom) / 2 - 2 * k), 0, h - 4 * k))
+    return (x0, y0, x0 + 3 * k, y0 + 4 * k), unit / k
+
+
+def paste_crop(
+    base: np.ndarray, generated: np.ndarray, mask: np.ndarray, kept: np.ndarray, box: tuple[int, int, int, int]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Put a try-on made on a crop back into the full frame.
+
+    base: the full frame (HxWx3 uint8). generated, mask, kept: the result, the
+    repaint mask and the protected regions, all at the crop's resolution. box:
+    where the crop sits in base. Only the repainted area and a feathered margin
+    around it change; everything else in base, kept regions included, stays
+    pixel-exact. Where the mask runs into the crop's edge inside the photo the
+    blend fades out, so the box never shows as a seam.
+    Returns (image, mask in the full frame).
+    """
+    x0, y0, x1, y1 = box
+    bh, bw = y1 - y0, x1 - x0
+    ch, cw = mask.shape
+    f = max(5, int(0.012 * ch) | 1)
+    alpha = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((f, f), np.uint8))
+    alpha = cv2.GaussianBlur(alpha, (2 * f + 1, 2 * f + 1), 0).astype(np.float32) / 255
+    alpha[kept] = 0
+    ramp = np.ones((ch, cw), np.float32)
+    r = 3 * f
+    edge = np.clip(np.arange(r, dtype=np.float32) / r, 0, 1)
+    H, W = base.shape[:2]
+    if x0 > 0:
+        ramp[:, :r] *= edge[None, :]
+    if x1 < W:
+        ramp[:, -r:] *= edge[None, ::-1]
+    if y0 > 0:
+        ramp[:r] *= edge[:, None]
+    if y1 < H:
+        ramp[-r:] *= edge[::-1, None]
+    alpha *= ramp
+    small = lambda a: cv2.resize(a, (bw, bh), interpolation=cv2.INTER_AREA)  # noqa: E731
+    a = small(alpha)[..., None]
+    out = base.copy()
+    out[y0:y1, x0:x1] = (small(generated) * a + base[y0:y1, x0:x1] * (1 - a)).round().astype(np.uint8)
+    full = np.zeros((H, W), bool)
+    full[y0:y1, x0:x1] = small(mask.astype(np.float32)) > 0.5
+    return out, full

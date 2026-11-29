@@ -279,7 +279,7 @@ class Leffa:
         In:  {"person": b64, "garment": b64, "category": "upper_body",
               "fit": {"length": "longer", ...}, "seed": 1, "steps": 30,
               "keep": b64 png (optional, white = leave untouched),
-              "protect_hands": true}
+              "protect_hands": true, "person_crop": true, "colour_fix": true}
         Out: {"image": b64 png, "mask": b64 png, "seed", "model", "applied",
               "duration_ms"}
         """
@@ -313,6 +313,8 @@ class Leffa:
                 steps=int(body.get("steps", 30)),
                 keep=keep,
                 protect_hands=bool(body.get("protect_hands", True)),
+                person_crop=bool(body.get("person_crop", True)),
+                colour_fix=bool(body.get("colour_fix", True)),
             )
         except ValueError as e:  # bad category or fit option
             raise HTTPException(422, str(e))
@@ -341,6 +343,8 @@ class Leffa:
         fit: dict | None = None,
         keep: bytes | None = None,
         protect_hands: bool = True,
+        person_crop: bool = True,
+        colour_fix: bool = True,
     ) -> dict:
         """Returns {"image": png bytes, "mask": png bytes of the mask used,
         "applied": the fit options that changed the mask, "seed", "model"}.
@@ -359,17 +363,31 @@ class Leffa:
         through untouched (a phone, a bag). Cut out of the mask and pasted back
         from the original afterwards. protect_hands does the same for the hands
         DensePose finds. Both are reported in "applied".
+
+        person_crop: when the person is small in the frame, run the try-on on a
+        3:4 crop around them so the torso gets the full resolution, and paste
+        the result back (masks.crop_box / paste_crop). The image and mask
+        returned keep the whole-photo framing either way. Only with Leffa's own
+        mask. Reported as applied["person_crop"] = "1.8x" (the zoom).
+
+        colour_fix: shift a one-colour garment's colour in the result toward
+        the garment photo's (preprocessing.match_colour). Prints and
+        multi-colour garments are left alone. Reported as applied["colour"] =
+        "dE 9" (the size of the shift).
         """
         import io
 
         import numpy as np
-        import torch
-        from leffa.transform import LeffaTransform
-        from leffa_utils.utils import get_agnostic_mask_dc, get_agnostic_mask_hd, resize_and_center
+        from leffa_utils.utils import resize_and_center
         from PIL import Image, ImageOps
 
         from modal_app import masks
-        from modal_app.preprocessing import NoPersonFound, crop_garment
+        from modal_app.preprocessing import crop_garment, fit_crop, garment_colour
+
+        def png(img):
+            buf = io.BytesIO()
+            img.save(buf, "PNG")
+            return buf.getvalue()
 
         if garment not in ("upper_body", "lower_body", "dresses"):
             raise ValueError(f"unknown garment type: {garment}")
@@ -389,37 +407,126 @@ class Leffa:
         if cropped:
             applied["garment"] = "cropped"
         ref = resize_and_center(cloth_img, W, H)
-        src_array = np.array(src)
+        target = None
+        if colour_fix:
+            try:
+                target = garment_colour(cloth_img)
+            except Exception as e:  # a cosmetic step: never lose the try-on to it
+                print(f"garment colour not measured: {e!r}", flush=True)
+        keep_img = ImageOps.exif_transpose(Image.open(io.BytesIO(keep))).convert("L") if keep is not None else None
 
-        if mask is not None:
+        auto = mask is None
+        if garment == "upper_body" and extend is None:
+            extend = LORA_EXTEND if self.lora and model == "viton_hd" else 0.0
+        if auto:
+            m, fit_applied, parse, keypoints = self._agnostic(src, model, garment, extend, fit)
+        else:
             # Same fit as the person photo so it lines up. resize_and_center pads
             # with white (= "repaint"), so invert around it to pad with black.
             m = ImageOps.invert(Image.open(io.BytesIO(mask)).convert("L"))
             m = ImageOps.invert(resize_and_center(m, W, H).convert("L"))
             if pose is not None:
                 m = pose_mask(m, pose["landmarks"], person_img.size, garment, model)
-        else:
-            # Leffa's own agnostic mask, computed at half resolution like upstream.
-            small = src.resize((W // 2, H // 2))
-            parse, _ = self.parsing(small)
+            fit_applied = {}
+
+        k = None
+        if keep_img is not None:
+            # Same fit and padding trick as the mask above.
+            k = np.array(ImageOps.invert(resize_and_center(ImageOps.invert(keep_img), W, H).convert("L"))) > 127
+            if k.any():
+                applied["keep"] = f"{k.mean():.1%} of photo"
+
+        run = lambda *a: self._paint(*a, ref, model, protect_hands, steps, scale, seed, target)  # noqa: E731
+
+        # Person small in the frame: run on a 3:4 crop around them, paste back.
+        # Any trouble on the crop (no pose found in it, no mask) falls back to
+        # the whole frame, as before.
+        if auto and person_crop:
             try:
-                keypoints = self.openpose(small)
-            except IndexError:  # Leffa's wrapper indexes the first body without checking
-                raise NoPersonFound() from None
-            agnostic = get_agnostic_mask_hd if model == "viton_hd" else get_agnostic_mask_dc
-            m = agnostic(parse, keypoints, garment)
-            if garment == "upper_body":
-                if extend is None:
-                    extend = LORA_EXTEND if self.lora and model == "viton_hd" else 0.0
-                fixed = masks.upper_body(
-                    np.array(m) > 127, np.array(parse), keypoints["pose_keypoints_2d"], extend
-                )
-                fixed, fit_applied = masks.apply_fit(
-                    fixed, np.array(parse), keypoints["pose_keypoints_2d"], fit
-                )
-                applied.update(fit_applied)
-                m = Image.fromarray(fixed.astype(np.uint8) * 255)
-            m = m.resize((W, H))
+                # crop_box works at the parse resolution, half of the frame.
+                found = masks.crop_box(np.array(parse), keypoints["pose_keypoints_2d"], garment)
+                if found is not None:
+                    (x0, y0, x1, y1), zoom = found
+                    box = (2 * x0, 2 * y0, 2 * x1, 2 * y1)
+                    src_c = fit_crop(person_img.convert("RGB"), box, (W, H), 255)
+                    m_c, fit_c, _, _ = self._agnostic(src_c, model, garment, extend, fit)
+                    k_c = None
+                    if k is not None and k.any():
+                        k_c = np.array(fit_crop(keep_img.resize(person_img.size), box, (W, H), 0)) > 127
+                    if (np.array(m_c) > 127).mean() < 0.02:
+                        raise ValueError("no mask on the crop")
+                    out_c, m_c, kept_c, done = run(src_c, m_c, k_c)
+                    image, full = masks.paste_crop(
+                        np.array(src.convert("RGB")),
+                        np.array(out_c.convert("RGB").resize((W, H))),
+                        np.array(m_c.convert("L")) > 127,
+                        kept_c,
+                        box,
+                    )
+                    applied.update(fit_c)
+                    applied.update(done)
+                    applied["person_crop"] = f"{zoom:.1f}x"
+                    return {
+                        "image": png(Image.fromarray(image)),
+                        "mask": png(Image.fromarray(full.astype(np.uint8) * 255)),
+                        "applied": applied,
+                        "seed": seed,
+                        "model": model,
+                    }
+            except Exception as e:  # never let the crop sink a try-on
+                print(f"person crop failed, using the whole frame: {e!r}", flush=True)
+
+        applied.update(fit_applied)
+        out, m, _, done = run(src, m, k)
+        applied.update(done)
+        return {"image": png(out), "mask": png(m), "applied": applied, "seed": seed, "model": model}
+
+    def _agnostic(self, src, model: str, garment: str, extend: float | None, fit: dict):
+        """Leffa's own agnostic mask for src (W x H), with our corrections.
+
+        Returns (mask image W x H, fit options applied, parse, keypoints); the
+        last two at half resolution, like upstream. Raises NoPersonFound.
+        """
+        import numpy as np
+        from leffa_utils.utils import get_agnostic_mask_dc, get_agnostic_mask_hd
+        from PIL import Image
+
+        from modal_app import masks
+        from modal_app.preprocessing import NoPersonFound
+
+        small = src.resize((W // 2, H // 2))
+        parse, _ = self.parsing(small)
+        try:
+            keypoints = self.openpose(small)
+        except IndexError:  # Leffa's wrapper indexes the first body without checking
+            raise NoPersonFound() from None
+        agnostic = get_agnostic_mask_hd if model == "viton_hd" else get_agnostic_mask_dc
+        m = agnostic(parse, keypoints, garment)
+        fit_applied = {}
+        if garment == "upper_body":
+            fixed = masks.upper_body(np.array(m) > 127, np.array(parse), keypoints["pose_keypoints_2d"], extend or 0.0)
+            fixed, fit_applied = masks.apply_fit(fixed, np.array(parse), keypoints["pose_keypoints_2d"], fit)
+            m = Image.fromarray(fixed.astype(np.uint8) * 255)
+        return m.resize((W, H)), fit_applied, parse, keypoints
+
+    def _paint(self, src, m, keep, ref, model: str, protect_hands: bool, steps: int, scale: float, seed: int, target):
+        """The try-on itself, on one W x H frame (the whole photo or a crop).
+
+        src: person image; m: repaint mask image; keep: H x W bool the user
+        wants untouched, or None; ref: the garment, fitted; target: the
+        garment's colour (preprocessing.garment_colour) to correct toward, or
+        None. Returns (result image, mask image as used, kept regions, applied).
+        """
+        import numpy as np
+        import torch
+        from leffa.transform import LeffaTransform
+        from PIL import Image
+
+        from modal_app import masks
+        from modal_app.preprocessing import match_colour
+
+        applied = {}
+        src_array = np.array(src)
 
         # Regions to leave alone: hands (DensePose) and whatever the user painted.
         iuv = self.densepose.predict_iuv(src_array) if protect_hands or model != "viton_hd" else None
@@ -429,13 +536,8 @@ class Leffa:
             if (hands & (np.array(m.convert("L")) > 127)).any():
                 kept |= hands
                 applied["protect"] = "hands"
-        if keep is not None:
-            # Same fit and padding trick as the mask above.
-            k = ImageOps.invert(ImageOps.exif_transpose(Image.open(io.BytesIO(keep))).convert("L"))
-            k = np.array(ImageOps.invert(resize_and_center(k, W, H).convert("L"))) > 127
-            if k.any():
-                kept |= k
-                applied["keep"] = f"{k.mean():.1%} of photo"
+        if keep is not None and keep.any():
+            kept |= keep
         if kept.any():
             m = Image.fromarray(masks.protect(np.array(m.convert("L")) > 127, kept).astype(np.uint8) * 255)
 
@@ -454,16 +556,21 @@ class Leffa:
         out = self.inference[model](
             data, num_inference_steps=steps, guidance_scale=scale, seed=seed
         )["generated_image"][0]
+        if target is not None:
+            shifted = None
+            try:
+                gen, shifted = match_colour(
+                    np.array(out.convert("RGB").resize((W, H))), np.array(m.convert("L")) > 127, target
+                )
+            except Exception as e:  # a cosmetic step: never lose the try-on to it
+                print(f"colour correction failed, skipped: {e!r}", flush=True)
+            if shifted:
+                out = Image.fromarray(gen)
+                applied["colour"] = shifted
         if kept.any():
             gen = np.array(out.convert("RGB").resize((W, H)))
             out = Image.fromarray(masks.paste_back(gen, np.array(src.convert("RGB")), kept))
-
-        def png(img):
-            buf = io.BytesIO()
-            img.save(buf, "PNG")
-            return buf.getvalue()
-
-        return {"image": png(out), "mask": png(m), "applied": applied, "seed": seed, "model": model}
+        return out, m, kept, applied
 
 
 @app.local_entrypoint()
@@ -480,6 +587,8 @@ def main(
     seed: int = GOOD_SEED,
     keep: str = "",
     protect_hands: bool = True,
+    person_crop: bool = True,
+    colour_fix: bool = True,
     out: str = "result_leffa.png",
 ):
     import json
@@ -497,6 +606,8 @@ def main(
         seed=seed,
         keep=r(keep) if keep else None,
         protect_hands=protect_hands,
+        person_crop=person_crop,
+        colour_fix=colour_fix,
     )
     open(out, "wb").write(res["image"])
     open(out.replace(".png", "_mask.png"), "wb").write(res["mask"])
