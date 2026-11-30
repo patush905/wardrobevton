@@ -25,9 +25,10 @@ ignored. Differences worth knowing:
 
 What carries over from the Leffa path, each switchable and reported in
 "applied": the user's keep mask and the hands are pasted back from the
-original (masks.paste_back), the garment photo is cropped to the garment
-(preprocessing.crop_garment), and the colours are corrected toward the garment
-photo's (preprocessing.match_palette). One step is FASHN's alone: everything
+original (masks.paste_back) and the colours are corrected toward the garment
+photo's (preprocessing.match_palette). Cropping the garment photo to the
+garment (preprocessing.crop_garment) is there but off: it did nothing for
+FASHN's colours and cost it a sleeve now and then. One step is FASHN's alone: everything
 but the garment and the body around it is restored from the photo ("restore"),
 because a model that redraws every pixel also redraws the face.
 
@@ -237,7 +238,7 @@ class Fashn:
               "keep": b64 png (optional, white = leave untouched),
               "protect_hands": true, "colour_fix": true,
               "colour_mode": "palette" | "single" | "off",
-              "garment_crop": true, "garment_photo": "" | "model" | "flat-lay",
+              "garment_crop": false, "garment_photo": "" | "model" | "flat-lay",
               "restore": true,
               "guidance": 1.5}
              Leffa's other fields (fit, person_crop, densepose_main,
@@ -277,7 +278,7 @@ class Fashn:
                 protect_hands=bool(body.get("protect_hands", True)),
                 colour_fix=bool(body.get("colour_fix", True)),
                 colour_mode=str(body.get("colour_mode") or ""),
-                garment_crop=bool(body.get("garment_crop", True)),
+                garment_crop=bool(body.get("garment_crop", False)),
                 restore=bool(body.get("restore", True)),
                 garment_photo=str(body.get("garment_photo") or ""),
             )
@@ -305,7 +306,7 @@ class Fashn:
         protect_hands: bool = True,
         colour_fix: bool = True,
         colour_mode: str = "",
-        garment_crop: bool = True,
+        garment_crop: bool = False,
         garment_photo: str = "",
         restore: bool = True,
         keep_raw: bool = False,
@@ -329,7 +330,10 @@ class Fashn:
 
         garment_crop: crop a product shot down to the garment before it is
         fitted into the model's frame (preprocessing.crop_garment), so the
-        garment gets more of the 576x864 pixels. applied["garment"] = "cropped".
+        garment gets more of the 576x864 pixels. applied["garment"] =
+        "cropped". Off by default: on 40 Fashionpedia pairs the colour error
+        was the same either way (median dE 6.3 cropped, 5.8 not), and by eye
+        the cropped garment sometimes lost its sleeve length.
 
         garment_photo: "flat-lay" (a product shot) or "model" (someone wearing
         it; FASHN then greys out everything but the garment, using its
@@ -550,7 +554,7 @@ def main(
     protect_hands: bool = True,
     colour_fix: bool = True,
     colour_mode: str = "",
-    garment_crop: bool = True,
+    garment_crop: bool = False,
     garment_photo: str = "",
     restore: bool = True,
     gpu: str = "",
