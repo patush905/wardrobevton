@@ -23,7 +23,6 @@ from pillow_heif import register_heif_opener
 register_heif_opener()
 
 from server.auth import User, current_user  # noqa: E402
-from server.config import get_settings  # noqa: E402
 from server.deps import get_repo  # noqa: E402
 from server.errors import not_found  # noqa: E402
 from server.schemas import Tryon, TryonAccepted  # noqa: E402
@@ -103,7 +102,7 @@ async def submit(
     model: Annotated[str | None, Form()] = None,
     user: User = Depends(current_user),
 ):
-    model = model or get_settings().default_model
+    model = model or registry.DEFAULT
     if model not in registry.available_models():
         raise HTTPException(422, f"The {registry.LABELS.get(model, model)} model isn't available right now.")
     # A form with an untouched file input still sends the field, empty.

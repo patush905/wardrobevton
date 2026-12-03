@@ -13,12 +13,6 @@
       </div>
     </div>
 
-    <div class="tabs" role="tablist" aria-label="Category" id="tabs">
-      <button type="button" role="tab" data-tab="all" aria-selected="true" aria-controls="grid">All <span class="count" data-count="all"></span></button>
-      <button type="button" role="tab" data-tab="upper_body" aria-selected="false" aria-controls="grid" tabindex="-1">Tops <span class="count" data-count="upper_body"></span></button>
-      <button type="button" role="tab" data-tab="lower_body" aria-selected="false" aria-controls="grid" tabindex="-1">Bottoms <span class="count" data-count="lower_body"></span></button>
-      <button type="button" role="tab" data-tab="dresses" aria-selected="false" aria-controls="grid" tabindex="-1">Dresses <span class="count" data-count="dresses"></span></button>
-    </div>
 
     <a href="/me" id="no-photo" class="callout" hidden>
       <span><b>Add a photo of yourself</b><span class="muted">Try-ons are painted onto it, so you need one before you can try anything on.</span></span>
@@ -26,9 +20,6 @@
 
     <p id="catalog-error" class="error" role="alert" hidden></p>
     <div id="scene" class="scene" aria-label="Garments" aria-busy="true"><p class="scene-loading muted">Loading your wardrobe…</p></div>
-    <div id="grid" class="grid tiles" role="tabpanel" aria-label="Garments" aria-busy="true">
-      {% for _ in range(8) %}<div class="tile skeleton-tile" aria-hidden="true"><span class="tile-img skeleton"></span><span class="skeleton line"></span></div>{% endfor %}
-    </div>
   </section>
 
   <div class="sheet-backdrop" id="sheet-backdrop"></div>
@@ -59,10 +50,6 @@
             <a href="/me">Change</a>
           </div>
 
-          <div class="row" id="model-row" hidden>
-            <span class="label" id="model-label">Model</span>
-            <div class="seg" id="model-seg" role="radiogroup" aria-labelledby="model-label"></div>
-          </div>
 
           <details class="opt" id="adv">
             <summary>Advanced</summary>
@@ -146,7 +133,7 @@
               <img id="result-img" alt="Try-on result: you wearing this garment">
             </button>
             <div class="row">
-              <span id="result-model" class="result-meta"></span>
+              <span class="grow"></span>
               <button type="button" id="again" class="btn small">Try again, new seed</button>
             </div>
             <div id="result-details"></div>

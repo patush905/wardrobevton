@@ -1,6 +1,6 @@
 /*
-  Theme "Walk-in": an airy, hand-drawn walk-in closet. Only applies under
-  html[data-theme=closet]. The scene is drawn by theme-closet.js (inline SVG).
+  The site's look: an airy, hand-drawn walk-in closet. base.html sets
+  html[data-theme=closet] on every page; the scene is drawn by theme-closet.js (inline SVG).
 */
 
 html[data-theme=closet] {
@@ -29,9 +29,6 @@ html[data-theme=closet] .nav-links a { font-family: var(--hand); font-size: 19px
 html[data-theme=closet] .nav-links a[aria-current] { border-bottom-color: var(--accent); }
 html[data-theme=closet] h1 { font-family: var(--hand); font-size: 44px; font-weight: 700; letter-spacing: 0; line-height: 1; }
 html[data-theme=closet] .page-head p.muted { font-family: var(--hand); font-size: 19px; }
-html[data-theme=closet] .theme-switch { border-color: var(--pencil); border-radius: var(--sketch); }
-html[data-theme=closet] .theme-switch button { border-radius: 8px; }
-html[data-theme=closet] .theme-switch button[aria-pressed=true] { background: var(--accent); color: #fff; }
 html[data-theme=closet] .btn { border-color: var(--pencil); border-radius: var(--sketch); }
 html[data-theme=closet] .btn.primary { border-color: #6f3622; }
 html[data-theme=closet] .btn.ghost, html[data-theme=closet] .btn.danger-ghost { border-color: transparent; }

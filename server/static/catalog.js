@@ -1,7 +1,7 @@
 /*
-  /catalog, the main screen: grid of garment tiles -> item panel -> try on.
+  /catalog, the main screen: the walk-in closet (theme-closet.js) -> item panel -> try on.
 
-    GET    /api/garments                 the tiles (filtered by tab in the browser)
+    GET    /api/garments                 everything in the closet
     GET    /api/avatars                  to find the current photo
     POST   /api/garments                 "Add garment" (multipart: image, category, name?)
     PATCH  /api/garments/{id}            rename / recategorise from the panel
@@ -12,23 +12,20 @@
     GET    /api/tryons/{id}              every 2 s until COMPLETED or FAILED
 */
 import {
-  $, h, api, boot, toast, timeAgo, expiryGuard, wirePicker, smallGarmentWarning, getConfig, modelLabel,
-  CATEGORIES, CATEGORY_LABEL, isActive, pollTryon, failureSentence, WAIT_NOTE, tryonDetails, openLightbox,
+  $, h, api, boot, toast, timeAgo, expiryGuard, wirePicker, smallGarmentWarning,
+  isActive, pollTryon, failureSentence, WAIT_NOTE, tryonDetails, openLightbox,
 } from "/static/common.js";
-import { currentTheme, setTheme } from "/static/theme.js";
+import * as closet from "/static/theme-closet.js";
 
 const state = {
   garments: null,     // null until the first load
   avatar: null,       // the current Avatar, or null
   avatarsLoaded: false,
-  tab: "all",
   selectedId: null,
   tryons: [],         // of the selected garment, newest first
   shown: null,        // the Tryon in the progress / result area
   startingFor: null,  // garment id whose POST /api/tryons is in flight
   seq: 0,             // bumps on every selection, to drop stale answers
-  models: [],         // [{id, label}] from /api/config, default first
-  model: null,        // the chosen model id
 };
 const polls = new Map(); // tryon id -> stop()
 let lightbox = null;
@@ -39,34 +36,12 @@ for (const id of ["item-img", "result-img", "item-avatar"]) guard($(id));
 const sheet = window.matchMedia("(max-width: 959px)");
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-// --- Themes ------------------------------------------------------------------
-// Sleek is the tile grid below. Garden and Walk-in are separate modules that draw
-// the garments into #scene instead, through a small interface:
+// --- The closet ----------------------------------------------------------------
+// theme-closet.js draws the garments into #scene, through a small interface:
 //   render(root, ctx)  draw everything      mark(root, selectedId)  selection changed
 //   badge(root, g)     a try-on count moved  find(root, id)          the element to focus
-//   destroy()          the theme was switched off
-let themeMod = null;
-let themeFor = "sleek";
-let justAddedId = null; // handed to the theme once, for the pop-in of a new upload
+let justAddedId = null; // handed to the closet once, for the pop-in of a new upload
 const sceneEl = $("scene");
-
-async function applyTheme() {
-  const name = currentTheme();
-  if (themeMod && themeMod.destroy) themeMod.destroy();
-  themeMod = null;
-  themeFor = name;
-  if (name !== "sleek") {
-    try {
-      const mod = await import(`/static/theme-${name}.js`);
-      if (themeFor === name) themeMod = mod;
-    } catch {
-      setTheme("sleek"); // the module wouldn't load: fall back to the grid
-      return;
-    }
-  }
-  if (state.garments) renderGrid();
-}
-window.addEventListener("themechange", applyTheme);
 
 const byId = (id) => (state.garments || []).find((g) => g.id === id) || null;
 const selected = () => byId(state.selectedId);
@@ -88,8 +63,7 @@ async function loadGarments() {
     showError("catalog-error", err.message);
   }
   if (state.selectedId && !selected()) deselect();
-  renderTabs();
-  renderGrid();
+  renderCloset();
 }
 
 async function loadAvatar(force = false) {
@@ -121,123 +95,29 @@ async function refreshAll() {
     const open = lightbox && list.find((t) => t.id === lightbox.id);
     if (open) lightbox.update(open);
   } catch {
-    // The grid already shows the error if the server is unreachable.
+    // The page already shows the error if the server is unreachable.
   }
 }
 
-// --- Grid and tabs -----------------------------------------------------------
+// --- Drawing the closet -------------------------------------------------------
 
-function renderTabs() {
+function renderCloset() {
   const all = state.garments || [];
-  const counts = { all: all.length };
-  for (const [value] of CATEGORIES) counts[value] = all.filter((g) => g.category === value).length;
-  // A tab for a category with nothing in it is just noise; with a single
-  // category there is nothing to filter, so the whole bar goes.
-  const kinds = CATEGORIES.filter(([value]) => counts[value] > 0).length;
-  if (state.garments && state.tab !== "all" && !counts[state.tab]) state.tab = "all";
-  $("tabs").hidden = !state.garments || kinds < 2;
-  for (const tab of $("tabs").querySelectorAll("[role=tab]")) {
-    const key = tab.dataset.tab;
-    const on = key === state.tab;
-    tab.setAttribute("aria-selected", String(on));
-    tab.tabIndex = on ? 0 : -1;
-    tab.hidden = key !== "all" && !counts[key];
-    tab.querySelector(".count").textContent = state.garments ? String(counts[key]) : "";
-  }
-}
-
-// Words that already say what a garment is, so the category isn't repeated under the name.
-const SAYS_CATEGORY = {
-  upper_body: /\b(tops?|tees?|t-?shirts?|shirts?|blouses?|sweaters?|jumpers?|cardigans?|hoodies?|sweatshirts?|jackets?|coats?|blazers?|vests?|tanks?)\b/i,
-  lower_body: /\b(bottoms?|pants?|trousers?|jeans?|shorts?|skirts?|leggings?|chinos?|joggers?)\b/i,
-  dresses: /\b(dress(es)?|gowns?|jumpsuits?|rompers?)\b/i,
-};
-
-// "2 try-ons", nothing at all for 0.
-const countText = (n) => (n > 0 ? plural(n, "try-on", "try-ons") : "");
-
-function subText(g) {
-  const parts = [];
-  if (state.tab === "all" && CATEGORY_LABEL[g.category] && !SAYS_CATEGORY[g.category].test(g.name)) {
-    parts.push(CATEGORY_LABEL[g.category]);
-  }
-  const n = countText(g.tryon_count || 0);
-  if (n) parts.push(n);
-  return parts.join(" · ");
-}
-
-function tile(g) {
-  return h("button", {
-    type: "button", class: "tile", "data-id": g.id,
-    "aria-pressed": String(g.id === state.selectedId),
-    onclick: () => select(g.id),
-  },
-    h("span", { class: "tile-img well garment" },
-      guard(h("img", { src: g.image_url, alt: "", loading: "lazy" }))),
-    h("span", { class: "tile-meta" },
-      h("span", { class: "tile-name", title: g.name }, g.name),
-      h("span", { class: "tile-sub" }, subText(g))));
-}
-
-function renderGrid() {
-  const grid = $("grid");
-  grid.setAttribute("aria-busy", "false");
-  const all = state.garments || [];
-  const list = state.tab === "all" ? all : all.filter((g) => g.category === state.tab);
   $("catalog-sub").textContent = all.length
     ? `${plural(all.length, "item", "items")} in your wardrobe. Pick one to try it on.`
     : "Your wardrobe starts here.";
-
-  if (themeFor !== "sleek") {
-    if (!themeMod) return;
-    sceneEl.setAttribute("aria-busy", "false");
-    const pop = justAddedId;
-    justAddedId = null;
-    themeMod.render(sceneEl, {
-      garments: all, tab: state.tab, setTab, selectedId: state.selectedId, justAddedId: pop,
-      onSelect: select, openAdd, guard, byId, countText, getSelectedId: () => state.selectedId,
-    });
-    return;
-  }
-  if (!all.length) {
-    grid.replaceChildren(h("div", { class: "empty" },
-      h("h2", null, "Your wardrobe is empty"),
-      h("p", { class: "muted" }, "Add photos of clothes, yours or ones you are thinking of buying, and try them on."),
-      h("button", { type: "button", class: "btn primary", onclick: openAdd }, "Upload your first garment")));
-    return;
-  }
-  grid.replaceChildren(...list.map(tile));
+  sceneEl.setAttribute("aria-busy", "false");
+  const pop = justAddedId;
+  justAddedId = null;
+  closet.render(sceneEl, {
+    garments: all, selectedId: state.selectedId, justAddedId: pop,
+    onSelect: select, openAdd, guard, byId, getSelectedId: () => state.selectedId,
+  });
 }
 
-function tileEl(id) {
-  if (themeFor !== "sleek") return themeMod && id ? themeMod.find(sceneEl, id) : null;
-  return id ? $("grid").querySelector(`.tile[data-id="${CSS.escape(id)}"]`) : null;
-}
-
-function markSelected() {
-  if (themeFor !== "sleek") {
-    if (themeMod) themeMod.mark(sceneEl, state.selectedId);
-    return;
-  }
-  for (const el of $("grid").querySelectorAll(".tile[data-id]")) {
-    el.setAttribute("aria-pressed", String(el.dataset.id === state.selectedId));
-  }
-}
-
-function updateBadge(g) {
-  if (themeFor !== "sleek") {
-    if (themeMod) themeMod.badge(sceneEl, g);
-    return;
-  }
-  const el = tileEl(g.id);
-  if (el) el.querySelector(".tile-sub").textContent = subText(g);
-}
-
-function setTab(key) {
-  state.tab = key;
-  renderTabs();
-  renderGrid();
-}
+const tileEl = (id) => (id ? closet.find(sceneEl, id) : null);
+const markSelected = () => closet.mark(sceneEl, state.selectedId);
+const updateBadge = (g) => closet.badge(sceneEl, g);
 
 // --- The current photo -------------------------------------------------------
 
@@ -359,47 +239,14 @@ function keepMask() {
 
 // --- The item panel ----------------------------------------------------------
 
-// Fit only applies to tops, and only the Leffa model reads it.
+// Fit only applies to tops.
 function syncFit(g) {
   const top = g.category === "upper_body";
-  const leffa = state.model !== "fashn";
-  $("fit").disabled = !top || !leffa;
+  $("fit").disabled = !top;
   $("fit-tag").textContent = "";
-  const note = !leffa ? "Fit options apply to Leffa." : !top ? "Fit options apply to tops only." : "";
+  const note = top ? "" : "Fit options apply to tops only.";
   $("fit-note").textContent = note;
   $("fit-note").hidden = !note;
-}
-
-// --- The model: which try-on model the next try-on runs on -------------------
-
-function renderModels() {
-  const row = $("model-row");
-  row.hidden = state.models.length < 2;
-  if (row.hidden) return;
-  $("model-seg").replaceChildren(...state.models.flatMap((m, i) => [
-    h("input", { type: "radio", name: "model", id: `model-${i}`, value: m.id, checked: m.id === state.model,
-      onchange: () => setModel(m.id) }),
-    h("label", { for: `model-${i}` }, m.label),
-  ]));
-}
-
-function setModel(id) {
-  state.model = id;
-  try { localStorage.setItem("tryon-model", id); } catch { /* private mode: it just isn't remembered */ }
-  const g = selected();
-  if (g) syncFit(g);
-}
-
-async function loadModels() {
-  const config = await getConfig();
-  state.models = (config && Array.isArray(config.models)) ? config.models : [];
-  let saved = null;
-  try { saved = localStorage.getItem("tryon-model"); } catch { saved = null; }
-  const ids = state.models.map((m) => m.id);
-  state.model = ids.includes(saved) ? saved : (config && config.default_model) || ids[0] || null;
-  renderModels();
-  const g = selected();
-  if (g) syncFit(g);
 }
 
 function resetDeleteConfirm() {
@@ -446,7 +293,6 @@ function renderRun() {
   } else if (result.dataset.id !== t.id) {
     result.dataset.id = t.id;
     $("result-img").src = t.result_url;
-    $("result-model").textContent = t.model ? `Made with ${modelLabel(t.model)}` : "";
     $("result-details").replaceChildren(tryonDetails(t));
   }
 }
@@ -469,8 +315,8 @@ function renderStrip(loading = false) {
     ? h("div", { class: "thumb skeleton", role: "img", "aria-label": "Try-on in progress" })
     : h("button", {
       type: "button", class: "thumb well",
-      title: t.model ? `${timeAgo(t.created_at)} · ${modelLabel(t.model)}` : timeAgo(t.created_at),
-      "aria-label": `Open the try-on from ${timeAgo(t.created_at)}${t.model ? `, made with ${modelLabel(t.model)}` : ""}`,
+      title: timeAgo(t.created_at),
+      "aria-label": `Open the try-on from ${timeAgo(t.created_at)}`,
       onclick: () => openTryon(t),
     }, guard(h("img", { src: t.result_url, alt: "", loading: "lazy" })))));
 }
@@ -545,8 +391,7 @@ async function patchGarment(fields) {
   try {
     const updated = await api("PATCH", `/api/garments/${encodeURIComponent(g.id)}`, { json: fields });
     Object.assign(g, updated);
-    renderTabs();
-    renderGrid();
+    renderCloset();
     if (state.selectedId !== g.id) return;
     $("item-name").value = g.name;
     syncFit(g);
@@ -608,8 +453,7 @@ $("item-delete-yes").addEventListener("click", async () => {
     await api("DELETE", `/api/garments/${encodeURIComponent(g.id)}`);
     state.garments = state.garments.filter((x) => x.id !== g.id);
     deselect();
-    renderTabs();
-    renderGrid();
+    renderCloset();
     toast(`Deleted “${g.name}”.`);
   } catch (err) {
     showError("item-error", err.message);
@@ -687,8 +531,7 @@ async function tryOn(seed) {
   if (state.avatar) body.set("avatar_id", state.avatar.id);
   body.set("seed", String(seed));
   body.set("protect_hands", $("protect-hands").checked ? "true" : "false");
-  if (state.model) body.set("model", state.model);
-  if (g.category === "upper_body" && state.model !== "fashn") {
+  if (g.category === "upper_body") {
     // Not form.elements[name]: "length" there is the number of fields.
     for (const name of ["length", "width", "tuck", "crop"]) {
       body.set(name, form.querySelector(`input[name="${name}"]:checked`).value);
@@ -852,9 +695,6 @@ function resetAdd() {
 
 function openAdd() {
   resetAdd();
-  if (state.tab !== "all") {
-    for (const radio of $("add-form").elements.category) radio.checked = radio.value === state.tab;
-  }
   addDialog.showModal();
 }
 
@@ -889,11 +729,9 @@ $("add-form").addEventListener("submit", async (e) => {
   try {
     const g = await api("POST", "/api/garments", { body });
     state.garments = [g, ...(state.garments || [])];
-    if (state.tab !== "all" && state.tab !== g.category) state.tab = "all";
     addDialog.close();
     justAddedId = g.id;
-    renderTabs();
-    renderGrid();
+    renderCloset();
     select(g.id);
   } catch (err) {
     showError("add-error", err.message);
@@ -904,19 +742,6 @@ $("add-form").addEventListener("submit", async (e) => {
 
 // --- Keys --------------------------------------------------------------------
 
-$("tabs").addEventListener("click", (e) => {
-  const tab = e.target.closest("[role=tab]");
-  if (tab) setTab(tab.dataset.tab);
-});
-$("tabs").addEventListener("keydown", (e) => {
-  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  const tabs = [...$("tabs").querySelectorAll("[role=tab]")].filter((tab) => !tab.hidden);
-  const at = tabs.findIndex((tab) => tab.dataset.tab === state.tab);
-  const to = tabs[(at + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
-  setTab(to.dataset.tab);
-  to.focus();
-  e.preventDefault();
-});
 
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
@@ -938,13 +763,12 @@ sheet.addEventListener("change", () => {
 
 async function init() {
   await boot();
-  await applyTheme();
   const wanted = new URLSearchParams(location.search).get("garment");
-  await Promise.all([loadGarments(), loadAvatar(), loadModels()]);
+  await Promise.all([loadGarments(), loadAvatar()]);
   if (wanted && byId(wanted)) select(wanted);
 }
 
 init().catch((err) => {
-  $("grid").replaceChildren();
+  sceneEl.replaceChildren();
   showError("catalog-error", err.message);
 });

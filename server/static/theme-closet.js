@@ -1,7 +1,7 @@
 /*
-  Theme "Walk-in": a spacious, airy walk-in closet drawn in pencil.
+  The catalog's walk-in closet, drawn in pencil: the site's only look.
 
-  Same interface as theme-garden.js (render / mark / badge / find / destroy).
+  Interface used by catalog.js: render / mark / badge / find / destroy.
 
   Layout
   - The room shows four big zones, each one a single button: a tops rail (hangers),

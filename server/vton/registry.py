@@ -1,11 +1,14 @@
 """
-The try-on models users can pick, and one provider instance per model.
+The try-on model the site runs, and its provider.
 
     leffa  Leffa on Modal (modal_app/leffa_app.py), MODAL_ENDPOINT_URL
-    fashn  FASHN VTON v1.5 on Modal (modal_app/fashn_app.py), MODAL_FASHN_URL
 
-With VTON_PROVIDER=mock every model is the mock provider, so the whole site
-works with no GPU. The heavy providers are imported lazily.
+The site offers Leffa only. FASHN VTON v1.5 (modal_app/fashn_app.py) was
+compared with it in a blind A/B (Leffa 51, FASHN 33, same 16) and stays a
+research model: it is not offered on the website.
+
+With VTON_PROVIDER=mock the provider is a fake, so the whole site works with
+no GPU. The heavy provider is imported lazily.
 """
 
 from functools import lru_cache
@@ -13,20 +16,18 @@ from functools import lru_cache
 from server.config import get_settings
 from server.vton.base import VtonProvider
 
-LABELS = {"leffa": "Leffa", "fashn": "FASHN v1.5"}
+DEFAULT = "leffa"
+LABELS = {"leffa": "Leffa"}
 
 
 def available_models() -> list[str]:
-    """Models this server can run right now, the default first."""
-    s = get_settings()
-    models = ["leffa"]
-    if s.vton_provider == "mock" or s.modal_fashn_url:
-        models.append("fashn")
-    return sorted(models, key=lambda m: m != s.default_model)
+    """Models the website offers, the default first."""
+    return [DEFAULT]
 
 
 def model_of(model_version: str | None) -> str | None:
-    """Which model made a finished try-on, from its stored model_version."""
+    """Which model made a finished try-on, from its stored model_version.
+    Try-ons made while FASHN was offered still say "fashn"."""
     if not model_version:
         return None
     return "fashn" if "fashn" in model_version else "leffa"
@@ -43,8 +44,6 @@ def get_provider(model: str = "leffa") -> VtonProvider:
         return provider
     from server.vton.modal_leffa import ModalLeffaProvider
 
-    if model == "fashn":
-        if not s.modal_fashn_url:
-            raise RuntimeError("set MODAL_FASHN_URL in .env to offer FASHN")
-        return ModalLeffaProvider(url=s.modal_fashn_url, provider_id="modal_fashn", model_version="fashn")
+    if model != DEFAULT:
+        raise ValueError(f"model {model!r} isn't offered")
     return ModalLeffaProvider()

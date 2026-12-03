@@ -1,31 +1,14 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="closet">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
   <title>{% block title %}AI Wardrobe{% endblock %}</title>
-  <script>
-    /* Theme: set before first paint so there is no flash. ?theme= wins and is remembered. */
-    (function () {
-      try {
-        var T = ["sleek", "garden", "closet"], t = null;
-        var q = new URLSearchParams(location.search).get("theme");
-        if (q && T.indexOf(q) > -1) { t = q; try { localStorage.setItem("theme", q); } catch (e) {} }
-        if (!t) { try { t = localStorage.getItem("theme"); } catch (e) {} }
-        if (T.indexOf(t) < 0) t = "sleek";
-        document.documentElement.dataset.theme = t;
-        if (t !== "sleek") {
-          var l = document.createElement("link");
-          l.rel = "stylesheet";
-          l.href = "https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&display=swap";
-          document.head.appendChild(l);
-        }
-      } catch (e) { document.documentElement.dataset.theme = "sleek"; }
-    })();
-  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&display=swap">
   <link rel="stylesheet" href="/static/app.css">
-  <link rel="stylesheet" href="/static/theme-garden.css">
   <link rel="stylesheet" href="/static/theme-closet.css">
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -52,11 +35,6 @@ AI Wardrobe
         <a href="/tryons" {% if active == "tryons" %}aria-current="page"{% endif %}><span>Try-ons</span></a>
       </nav>
       <div class="nav-user">
-        <div class="theme-switch" id="theme-switch" role="group" aria-label="Theme">
-          <button type="button" data-theme-pick="sleek" aria-pressed="true">Sleek</button>
-          <button type="button" data-theme-pick="garden" aria-pressed="false">Garden</button>
-          <button type="button" data-theme-pick="closet" aria-pressed="false">Walk-in</button>
-        </div>
         <span id="nav-email" class="nav-email"></span>
         <button type="button" id="sign-out" class="btn ghost small" hidden>Sign out</button>
       </div>
@@ -77,7 +55,6 @@ AI Wardrobe
   {% endif %}
 
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
-  <script type="module" src="/static/theme.js"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

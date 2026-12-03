@@ -158,7 +158,12 @@ through the API above. A page whose first API call returns 401 redirects to
 Browser-direct uploads, a separate job-queue worker, Modal callbacks
 (`routers/internal.py`), garment auto-classification, password reset emails.
 
-## Model switch (v1.1)
+## Model switch (v1.1, narrowed in v1.2)
+
+**v1.2: the website offers Leffa only.** `models` lists Leffa alone, and
+`model` other than `leffa` is a 422. FASHN VTON v1.5 stays a research model
+(`modal_app/fashn_app.py`, `eval/fashn_eval.py`); try-ons made while it was
+offered still report `"model": "fashn"`. The v1.1 text below is kept for history.
 
 Two try-on models: `leffa` (default) and `fashn` (FASHN VTON v1.5, offered only
 when `MODAL_FASHN_URL` is set, or always with `VTON_PROVIDER=mock`).

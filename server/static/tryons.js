@@ -7,7 +7,7 @@
     DELETE /api/tryons/{id}
 */
 import {
-  $, h, icon, api, boot, toast, timeAgo, expiryGuard, confirmDialog, CATEGORY_LABEL, modelLabel,
+  $, h, icon, api, boot, toast, timeAgo, expiryGuard, confirmDialog, CATEGORY_LABEL,
   isActive, pollTryon, failureSentence, statusPill, openLightbox,
 } from "/static/common.js";
 
@@ -133,7 +133,7 @@ function card(t) {
         h("button", { type: "button", class: "icon-btn small danger", "aria-label": `Delete the try-on of ${name}`, onclick: () => askDelete(t) }, icon("trash"))),
       h("div", { class: "tile-row" },
         statusPill(t),
-        h("span", { class: "tile-sub" }, [timeAgo(t.created_at), modelLabel(t.model)].filter(Boolean).join(" · "))),
+        h("span", { class: "tile-sub" }, timeAgo(t.created_at))),
       isActive(t) && h("div", { class: "progress slim" },
         h("div", { class: "bar" }),
         h("span", { class: "elapsed" }, `${Math.round(t.elapsed_s || 0)} s`)),

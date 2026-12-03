@@ -264,7 +264,10 @@ async def test_preview_still_works(client):
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
 
 
-async def test_model_switch_routes_to_that_model(client, monkeypatch):
+async def test_the_site_offers_leffa_only(client, monkeypatch):
+    """FASHN v1.5 was compared in research but is not on the website: a try-on
+    always runs on Leffa, and asking for anything else is a 422."""
+    from server.services import tryons
     from server.vton import registry
     from server.vton.mock import MockProvider
 
@@ -280,24 +283,16 @@ async def test_model_switch_routes_to_that_model(client, monkeypatch):
     await add_avatar(client)
     garment = await add_garment(client)
 
-    fashn = await wait(client, (await submit(client, garment["id"], model="fashn")).json()["id"])
     plain = await wait(client, (await submit(client, garment["id"])).json()["id"])
-    assert asked == ["fashn", "leffa"]  # no model field = the default, Leffa
-    assert (fashn["model"], fashn["model_version"]) == ("fashn", "mock-fashn")
-    assert plain["model"] == "leffa"
+    named = await wait(client, (await submit(client, garment["id"], model="leffa")).json()["id"])
+    assert asked == ["leffa", "leffa"]
+    assert plain["model"] == named["model"] == "leffa"
 
-    cfg = (await client.get("/api/config")).json()
-    assert [m["id"] for m in cfg["models"]] == ["leffa", "fashn"] and cfg["default_model"] == "leffa"
-    assert registry.model_of(None) is None
-
-
-async def test_unavailable_or_unknown_model_is_422(client, monkeypatch):
-    from server.vton import registry
-
-    await add_avatar(client)
-    garment = await add_garment(client)
-    monkeypatch.setattr(registry, "available_models", lambda: ["leffa"])
     for model in ("fashn", "nonsense"):
         r = await submit(client, garment["id"], model=model)
         assert r.status_code == 422 and "isn't available" in r.json()["detail"]
-    assert [m["id"] for m in (await client.get("/api/config")).json()["models"]] == ["leffa"]
+
+    cfg = (await client.get("/api/config")).json()
+    assert cfg["models"] == [{"id": "leffa", "label": "Leffa"}] and cfg["default_model"] == "leffa"
+    assert registry.model_of(None) is None
+    assert registry.model_of("fashn") == "fashn"  # old try-ons keep saying what made them
