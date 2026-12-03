@@ -26,6 +26,7 @@ class Fake:
     """Records every request; answers PostgREST with `rows`, Storage with something plausible."""
 
     def __init__(self):
+        self.drops = 0  # this many requests fail as if Supabase closed the connection
         self.requests: list[httpx.Request] = []
         self.rows = [{"id": A}]
         transport = httpx.MockTransport(self.handle)
@@ -38,6 +39,9 @@ class Fake:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.drops:
+            self.drops -= 1
+            raise httpx.RemoteProtocolError("Server disconnected", request=request)
         path = request.url.path
         if path.startswith("/rest/v1/"):
             return httpx.Response(200, json=self.rows,
@@ -222,6 +226,23 @@ async def test_storage(fake):
     await s.remove(many)
     assert [len(json.loads(r.content).get("paths") or json.loads(r.content)["prefixes"])
             for r in fake.requests[-6:]] == [500, 500, 200, 500, 500, 200]
+
+
+async def test_storage_retries_a_dropped_connection(fake, monkeypatch):
+    """A real try-on lost its result: the GPU finished, then the upload hit
+    "Server disconnected". A dropped call is tried again; one that keeps
+    failing still raises, so the job is marked FAILED rather than hanging."""
+    monkeypatch.setattr("server.storage.RETRY_DELAYS", (0, 0))
+    fake.drops = 2
+    await fake.storage.upload("users/u/tryons/t/result.png", b"png")
+    assert len(fake.requests) == 3 and fake.last.method == "POST"
+
+    fake.drops = 1
+    assert await fake.storage.download("users/u/a.jpg") == b"bytes"
+
+    fake.drops = 3
+    with pytest.raises(httpx.RemoteProtocolError):
+        await fake.storage.urls(["a/1.jpg"])
 
 
 def test_deps_build_the_supabase_backend_from_settings(monkeypatch):

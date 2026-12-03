@@ -114,8 +114,10 @@ async def _run(job: dict, avatar_path: str, garment_path: str, model: str = "lef
 
         result_path = keys.tryon_result(user_id, job_id)
         mask_path = keys.tryon_mask(user_id, job_id)
-        await asyncio.gather(storage.upload(result_path, result.image),
-                             storage.upload(mask_path, result.mask))
+        # One after the other: the GPU's work is lost if these fail, so don't
+        # pile two big uploads onto one connection at the same moment.
+        await storage.upload(result_path, result.image)
+        await storage.upload(mask_path, result.mask)
         fields = {"status": "COMPLETED", "result_path": result_path, "mask_path": mask_path,
                   "applied": result.applied, "model_version": result.model_version,
                   "seed": result.seed, "duration_ms": result.duration_ms}

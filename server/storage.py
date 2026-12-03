@@ -10,6 +10,12 @@ Paths come from keys.py. Rows store the path, never a URL: URLs are made per
 response (`urls`), in one batch per request.
 
 supabase-py is synchronous; every call goes through asyncio.to_thread.
+
+Supabase calls are retried when the connection drops ("Server disconnected"):
+supabase-py keeps one pooled HTTP/2 connection, and when Supabase closes it,
+every request in flight on it fails at once. Found on a real try-on: the GPU
+finished, then saving its result failed and the image was lost. Every call
+here is safe to repeat: uploads upsert, the rest only read or delete.
 """
 
 import asyncio
@@ -19,6 +25,8 @@ from abc import ABC, abstractmethod
 from fastapi import APIRouter, HTTPException, Response
 
 log = logging.getLogger("storage")
+
+RETRY_DELAYS = (0.3, 1.0)  # seconds before the 2nd and 3rd try of a dropped call
 
 TYPES = {"jpg": "image/jpeg", "png": "image/png"}
 
@@ -80,8 +88,21 @@ class SupabaseStorage(Storage):
         self._bucket = client.storage.from_(bucket)
         self._ttl = ttl
 
+    async def _call(self, fn, *args):
+        """fn(*args) in a thread, tried again when the connection fails."""
+        import httpx
+
+        for delay in (*RETRY_DELAYS, None):
+            try:
+                return await asyncio.to_thread(fn, *args)
+            except httpx.TransportError as e:
+                if delay is None:
+                    raise
+                log.warning("storage %s failed (%r), retrying in %.1f s", fn.__name__, e, delay)
+                await asyncio.sleep(delay)
+
     async def upload(self, path, data):
-        await asyncio.to_thread(
+        await self._call(
             self._bucket.upload, path, data,
             {"content-type": content_type(path), "upsert": "true"})
 
@@ -89,7 +110,7 @@ class SupabaseStorage(Storage):
         from storage3.exceptions import StorageApiError
 
         try:
-            return await asyncio.to_thread(self._bucket.download, path)
+            return await self._call(self._bucket.download, path)
         except StorageApiError as e:
             if str(e.status) in ("400", "404"):  # storage answers 400 for a missing object
                 raise FileNotFoundError(path) from e
@@ -97,14 +118,14 @@ class SupabaseStorage(Storage):
 
     async def remove(self, paths):
         for chunk in _chunks(list(paths)):
-            await asyncio.to_thread(self._bucket.remove, chunk)
+            await self._call(self._bucket.remove, chunk)
 
     async def urls(self, paths):
         paths = list(dict.fromkeys(paths))
         out: dict[str, str | None] = dict.fromkeys(paths)
         signed = []
         for chunk in _chunks(paths):
-            signed += await asyncio.to_thread(self._bucket.create_signed_urls, chunk, self._ttl)
+            signed += await self._call(self._bucket.create_signed_urls, chunk, self._ttl)
         # One entry per path, in the order asked; trust the entry's own path when it has one.
         for asked, item in zip(paths, signed):
             if item.get("error"):
