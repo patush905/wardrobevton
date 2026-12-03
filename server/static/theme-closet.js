@@ -20,7 +20,7 @@ const INK = "#3f3a40";
 const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 const ZONES = [
-  { id: "tops", cat: "upper_body", title: "Tops rail", hand: "Tops", kind: "rail", max: 5 },
+  { id: "tops", cat: "upper_body", title: "Tops rail", hand: "Tops", kind: "rail", max: 7 },
   { id: "dresses", cat: "dresses", title: "Dresses nook", hand: "Dresses", kind: "nook", max: 3 },
   { id: "bottoms", cat: "lower_body", title: "Bottoms shelves", hand: "Bottoms", kind: "shelf", max: 6 },
 ];
@@ -117,13 +117,104 @@ const rugArt = () => `<svg class="c-rug" viewBox="0 0 520 90" preserveAspectRati
 <path d="M30 14H490L516 76H4Z" fill="#c4d6d0" stroke-width="1.8" stroke-linejoin="round"/><path d="M46 24H474L496 66H24Z" fill="none" stroke-width="1.2" stroke-dasharray="7 5"/>
 <path d="M60 44Q130 30 200 44T340 44T460 44" fill="none" stroke-width="1" opacity=".5"/></g></svg>`;
 
+// --- Clothes cover the drawing ------------------------------------------------
+// Garment photos are drawn solid, so the window bars and shelves never show
+// through them. The plain white around a cut-out garment is made transparent:
+// flood-filled in from the photo's edges only, so a white print or a light
+// garment inside its own outline stays solid. A photo with a real background
+// (a bed, a floor) has no white border to clear and simply shows as a photo.
+
+const NEAR_WHITE = 232; // every channel at least this...
+const MAX_TINT = 18;    // ...and this close together (cream and pastels stop the fill)
+const WORK = 480;       // px, longest side of the processed copy
+const cleared = new Map(); // image path -> Promise<data URL | null>
+
+function floodClear(im) {
+  const s = Math.min(1, WORK / Math.max(im.naturalWidth, im.naturalHeight));
+  const w = Math.max(1, Math.round(im.naturalWidth * s));
+  const ht = Math.max(1, Math.round(im.naturalHeight * s));
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = ht;
+  const x = c.getContext("2d", { willReadFrequently: true });
+  x.drawImage(im, 0, 0, w, ht);
+  const d = x.getImageData(0, 0, w, ht);
+  const p = d.data;
+  const bg = new Uint8Array(w * ht);
+  const stack = [];
+  const push = (i) => {
+    if (bg[i]) return;
+    const r = p[i * 4], g = p[i * 4 + 1], b = p[i * 4 + 2];
+    const lo = Math.min(r, g, b);
+    if (lo < NEAR_WHITE || Math.max(r, g, b) - lo > MAX_TINT) return;
+    bg[i] = 1;
+    stack.push(i);
+  };
+  for (let i = 0; i < w; i++) { push(i); push((ht - 1) * w + i); }
+  for (let j = 0; j < ht; j++) { push(j * w); push(j * w + w - 1); }
+  let n = 0;
+  while (stack.length) {
+    const i = stack.pop();
+    const cx = i % w;
+    n++;
+    if (cx > 0) push(i - 1);
+    if (cx < w - 1) push(i + 1);
+    if (i >= w) push(i - w);
+    if (i < w * (ht - 1)) push(i + w);
+  }
+  const share = n / (w * ht);
+  if (share < 0.05 || share > 0.92) return null; // no white backdrop, or nothing left of the garment
+  let x0 = w, y0 = ht, x1 = 0, y1 = 0; // the garment's box, so it hangs right off its hanger
+  for (let i = 0; i < w * ht; i++) {
+    if (bg[i]) { p[i * 4 + 3] = 0; continue; }
+    const cx = i % w, cy = (i - cx) / w;
+    if (cx < x0) x0 = cx;
+    if (cx > x1) x1 = cx;
+    if (cy < y0) y0 = cy;
+    if (cy > y1) y1 = cy;
+    // soften the outline: a garment pixel touching the backdrop is part see-through
+    if ((cx > 0 && bg[i - 1]) || (cx < w - 1 && bg[i + 1]) || (i >= w && bg[i - w]) || (i < w * (ht - 1) && bg[i + w])) p[i * 4 + 3] = 150;
+  }
+  x.putImageData(d, 0, 0);
+  const out = document.createElement("canvas");
+  out.width = x1 - x0 + 1;
+  out.height = y1 - y0 + 1;
+  out.getContext("2d").drawImage(c, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+  return out.toDataURL("image/png");
+}
+
+function clearWhite(src) {
+  const key = src.split("?")[0]; // signed URLs change on every refetch; the path doesn't
+  if (!cleared.has(key)) {
+    cleared.set(key, new Promise((resolve) => {
+      const im = new Image();
+      im.crossOrigin = "anonymous";
+      im.onload = () => {
+        try { resolve(floodClear(im)); } catch { resolve(null); } // e.g. no CORS: show the photo as is
+      };
+      im.onerror = () => { cleared.delete(key); resolve(null); };
+      im.src = src;
+    }));
+  }
+  return cleared.get(key);
+}
+
+function clothes(g, ctx) {
+  const img = ctx.guard(h("img", { alt: "", draggable: "false", class: "c-wait" }));
+  clearWhite(g.image_url).then((url) => {
+    img.src = url || g.image_url;
+    img.classList.remove("c-wait");
+  });
+  return img;
+}
+
 // --- Preview pieces ---------------------------------------------------------
 
 function pimg(g, ctx) {
-  return h("span", { class: "c-pimg" }, ctx.guard(h("img", { src: g.image_url, alt: "", loading: "lazy", draggable: "false" })));
+  return h("span", { class: "c-pimg" }, clothes(g, ctx));
 }
 function preview(def, list, ctx) {
-  if (!list.length) return h("span", { class: "c-prev c-empty-prev" }, h("span", { class: "c-nothing" }, "nothing here yet"));
+  if (!list.length) return h("span", { class: `c-prev c-empty-prev c-empty-${def.kind}` }, h("span", { class: "c-nothing" }, "nothing here yet"));
   const shown = list.slice(0, def.max);
   const more = list.length - shown.length;
   const tail = more > 0 ? h("span", { class: "c-more" }, `+${more} more`) : null;
@@ -174,7 +265,7 @@ function item(def, g, i, ctx) {
     body.append(svg(`<svg class="c-rodseg" viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 4.5Q50 2.5 100 4.5L100 9Q50 8 0 9Z" fill="#d8b988" stroke="${INK}" stroke-width="1.3" vector-effect="non-scaling-stroke"/></svg>`),
       svg(`<svg class="c-hanger" viewBox="0 0 80 42" aria-hidden="true" focusable="false"><use href="#c-hanger"/></svg>`));
   }
-  body.append(h("span", { class: "c-img" }, ctx.guard(h("img", { src: g.image_url, alt: "", loading: "lazy", draggable: "false" }))));
+  body.append(h("span", { class: "c-img" }, clothes(g, ctx)));
   if (def.kind === "shelf") body.append(svg(`<svg class="c-board" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 2L100 2L100 11L0 12Z" fill="#dcc096" stroke="${INK}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`));
   body.append(h("span", { class: "c-tag", "data-badge": "", hidden: n === 0 }, n > 0 ? plural(n) : ""));
   el.append(body, h("span", { class: "c-name", title: g.name }, g.name));

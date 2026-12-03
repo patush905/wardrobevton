@@ -48,11 +48,13 @@ html[data-theme=closet] .hero, html[data-theme=closet] .result-img, html[data-th
 .c-stage.c-moving { overflow: hidden; }
 .c-room, .c-focus { grid-area: 1 / 1; position: relative; min-width: 0; border: 1.5px solid var(--pencil); border-radius: 10px 4px 12px 5px / 5px 12px 4px 10px; overflow: hidden;
                     background: radial-gradient(120% 80% at 30% 0%, #fffaf0 0%, #f6f1e6 55%, #efe8d9 100%); }
-.c-room { display: grid; gap: 18px; padding: 26px 26px 112px; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, .9fr);
-          grid-template-rows: 300px 330px; grid-template-areas: "tops tops dresses" "bottoms mirror dresses"; }
+/* Tops along the back wall; below it shelves, the mirror and the dresses nook,
+   with the mirror on the room's centre line (equal side columns) over the rug. */
+.c-room { display: grid; gap: 22px; padding: 26px 26px 112px; grid-template-columns: minmax(0, 1fr) minmax(0, .72fr) minmax(0, 1fr);
+          grid-template-rows: 320px 390px; grid-template-areas: "tops tops tops" "bottoms mirror dresses"; }
 .c-z-tops { grid-area: tops; } .c-z-dresses { grid-area: dresses; } .c-z-bottoms { grid-area: bottoms; } .c-z-mirror { grid-area: mirror; }
 .c-floor { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 92px; pointer-events: none; }
-.c-rug { position: absolute; left: 50%; bottom: 14px; width: 46%; height: 64px; transform: translateX(-50%); pointer-events: none; }
+.c-rug { position: absolute; left: 50%; bottom: 14px; width: 34%; height: 64px; transform: translateX(-50%); pointer-events: none; }
 
 .c-zone { position: relative; display: block; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; color: var(--text); cursor: pointer; text-align: left;
           -webkit-tap-highlight-color: transparent; top: 0; transition: top .2s; }
@@ -67,23 +69,36 @@ html[data-theme=closet] .hero, html[data-theme=closet] .result-img, html[data-th
 .c-zone:hover .c-label { background: #fff; }
 .c-sub { position: absolute; z-index: 4; left: 0; right: 0; bottom: -6px; text-align: center; font-family: var(--hand); font-size: 18px; color: var(--text-2); }
 .c-nothing { font-family: var(--hand); font-size: 24px; color: var(--text-2); }
-.c-empty-prev { position: absolute; left: 0; right: 0; top: 30%; text-align: center; }
+/* "nothing here yet": centred, at the top of the space inside each piece */
+.c-empty-prev { left: 0; right: 0; justify-content: center; }
+.c-empty-prev .c-nothing { padding: 0 12px 2px; background: rgba(255, 250, 240, .88); border-radius: 8px; line-height: 1.2; }
+.c-empty-rail { top: 30%; }
+.c-empty-nook { top: 25%; }
+.c-empty-shelf { top: 13%; }
 .c-more { position: absolute; right: 4px; bottom: -2px; z-index: 3; font-family: var(--hand); font-size: 20px; color: var(--text-2); background: rgba(255, 250, 240, .9); padding: 0 8px; border-radius: 8px; }
 
 /* Garment previews inside a zone: purely decorative, the whole zone is the button */
 .c-pimg { position: relative; display: block; }
-.c-pimg img, .c-img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; mix-blend-mode: multiply; display: block; }
+/* Solid, never blended: the clothes hang in front of the drawing */
+.c-pimg img, .c-img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: 50% 0; display: block;
+                          filter: drop-shadow(2px 3px 0 rgba(43, 42, 46, .12)); transition: opacity .25s; }
+.c-pimg img.c-wait, .c-img img.c-wait { opacity: 0; }
+.c-shelfrow .c-pimg img, .c-item-shelf .c-img img { object-position: 50% 100%; } /* folded on the shelf, not floating */
 .c-prev { position: absolute; display: flex; pointer-events: none; }
 .c-prev-rail { left: 6%; right: 6%; top: 19%; height: 74%; justify-content: space-evenly; align-items: flex-start; }
 .c-prev-nook { left: 10%; right: 10%; top: 16%; height: 78%; justify-content: space-evenly; align-items: flex-start; }
-.c-hang { position: relative; display: block; width: var(--w, 17%); }
+.c-hang { position: relative; display: block; width: min(var(--w, 17%), var(--hang-max, 136px)); }
+.c-prev-nook .c-hang { --hang-max: 132px; } /* a hanging garment never reaches past its own zone */
 .c-hanger { display: block; width: 100%; height: auto; position: relative; z-index: 1; }
 .c-hang .c-pimg { aspect-ratio: 4 / 5; margin-top: -8%; }
 .c-prev-nook .c-pimg { aspect-ratio: 3 / 5; }
 .c-prev-shelf { left: 8%; right: 8%; top: 3%; bottom: 3%; display: grid; grid-template-rows: repeat(3, 1fr); }
 .c-shelfrow { display: flex; align-items: flex-end; justify-content: center; gap: 6%; min-height: 0; padding-bottom: 3%; }
 .c-shelfrow .c-pimg { height: 96%; aspect-ratio: 4 / 5; }
-.c-z-mirror .c-art-mirror { inset: 10px 0 26px 0; height: calc(100% - 36px); }
+/* The mirror stands free: its label sits below it, never over the glass */
+.c-z-mirror { text-align: center; }
+.c-z-mirror .c-art-mirror { inset: 0 0 74px 0; height: calc(100% - 74px); }
+.c-z-mirror .c-label { left: 50%; top: auto; bottom: 22px; transform: translateX(-50%) rotate(-2deg); }
 
 @media (prefers-reduced-motion: no-preference) {
   .c-new { animation: c-new 1.4s ease-out 1; }
@@ -148,7 +163,7 @@ dialog.c-mirror { width: min(860px, calc(100vw - 2 * var(--gutter))); }
 @media (max-width: 799px) {
   html[data-theme=closet] h1 { font-size: 36px; }
   .c-room { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "tops" "dresses" "bottoms" "mirror"; gap: 30px; padding: 30px 16px 24px; }
-  .c-z-tops { height: 250px; } .c-z-dresses { height: 330px; } .c-z-bottoms { height: 290px; } .c-z-mirror { height: 270px; }
+  .c-z-tops { height: 250px; } .c-z-dresses { height: 330px; } .c-z-bottoms { height: 290px; } .c-z-mirror { height: 320px; }
   .c-floor, .c-rug { display: none; }
   .c-prev-rail .c-hang:nth-child(n+4) { display: none; }
   .c-prev-rail .c-hang { width: 26%; }
